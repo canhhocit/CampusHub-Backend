@@ -1,529 +1,228 @@
 # CampusHub Backend
 
-> Backend REST API for CampusHub — Student Marketplace with Smart Locker Delivery System
+> Modular Monolith REST API cho nền tảng thương mại điện tử sinh viên P2P tích hợp thanh toán PayOS, ví người bán, định danh eKYC và giao nhận qua Smart Locker.
 
+[![CampusHub Backend CI](https://github.com/canhhocit/CampusHub-Backend/actions/workflows/ci.yml/badge.svg)](https://github.com/canhhocit/CampusHub-Backend/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.java.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14+-blue.svg)](https://www.postgresql.org/)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Flyway](https://img.shields.io/badge/Flyway-V1--V22-red.svg)](https://flywaydb.org/)
+
+**Hệ sinh thái CampusHub:** [CampusHub-Frontend](https://github.com/canhhocit/CampusHub-Frontend) | **CampusHub-Backend** | [CampusHub-OCR](https://github.com/canhhocit/CampusHub-OCR)
 
 ---
 
-## 📋 Table of Contents
+## Mục lục
 
-- [Overview](#overview)
-- [Features](#features)
+- [Tổng quan kiến trúc](#tổng-quan-kiến-trúc)
+- [Nghiệp vụ cốt lõi](#nghiệp-vụ-cốt-lõi)
 - [Tech Stack](#tech-stack)
-- [Architecture](#architecture)
-- [Getting Started](#getting-started)
-  - [Prerequisites](#prerequisites)
-  - [Installation](#installation)
-  - [Configuration](#configuration)
-  - [Running the Application](#running-the-application)
-- [API Documentation](#api-documentation)
-- [Database](#database)
-- [Testing](#testing)
-- [Project Structure](#project-structure)
-- [Security](#security)
-- [Contributing](#contributing)
-- [License](#license)
+- [Cấu trúc mã nguồn](#cấu-trúc-mã-nguồn)
+- [Cài đặt và chạy cục bộ](#cài-đặt-và-chạy-cục-bộ)
+- [Biến môi trường](#biến-môi-trường)
+- [Bề mặt API chính](#bề-mặt-api-chính)
+- [Kiểm thử và CI](#kiểm-thử-và-ci)
+- [Triển khai Docker](#triển-khai-docker)
+- [Bảo mật và Giới hạn mô phỏng](#bảo-mật-và-giới-hạn-mô-phỏng)
 
 ---
 
-## 🎯 Overview
+## Tổng quan kiến trúc
 
-**CampusHub** is a marketplace platform designed for students to buy and sell textbooks, electronics, accessories, and school supplies. The platform integrates a **smart locker system** for contactless item delivery, allowing buyers and sellers to exchange items without meeting face-to-face.
+**CampusHub Backend** được xây dựng theo kiến trúc **Modular Monolith** (Package-by-Feature + Layered Architecture), đóng vai trò trung tâm điều phối xác thực, giao dịch mua/thuê, thanh toán PayOS, giải ngân ví, xử lý khiếu nại và gọi dịch vụ AI `CampusHub-OCR`.
 
-### Core Business Flow
-
-```
-1. Seller posts a product
-   ↓
-2. Buyer places an order → Status: PENDING_SELLER
-   ↓
-3. Seller accepts → System allocates a locker compartment → Status: AWAITING_DEPOSIT
-   ↓
-4. Seller deposits item → System generates 6-digit PIN code → Status: READY_FOR_PICKUP
-   ↓
-5. System sends PIN to buyer via email
-   ↓
-6. Buyer enters PIN → Receives item → Status: COMPLETED
-   ↓
-7. Product status → SOLD
+```mermaid
+flowchart LR
+    FE[CampusHub-Frontend\nReact + Vite PWA] -->|REST / JWT + HttpOnly Cookie| BE[CampusHub-Backend\nSpring Boot 3.4.1]
+    BE --> PG[(PostgreSQL + Flyway)]
+    BE -->|Optional Cache & Lock| RD[(Redis / In-Memory Fallback)]
+    BE -->|X-Internal-Api-Key| OCR[CampusHub-OCR\nFastAPI + PaddleOCR + ONNX]
+    BE -->|QR Pay-in & Webhook| PAYOS[PayOS Gateway]
+    BE -->|Media Upload| CLD[Cloudinary]
+    BE -->|SMTP| MAIL[Mail Server / Mailpit]
 ```
 
 ---
 
-## ✨ Features
+## Nghiệp vụ cốt lõi
 
-### Authentication & Authorization
-- ✅ User registration with email verification
-- ✅ Login with username or email
-- ✅ JWT-based authentication (access + refresh tokens)
-- ✅ Forgot password / Reset password
-- ✅ Token reuse detection for security
-- ✅ Rate limiting for sensitive endpoints
-
-### Marketplace
-- ✅ Product CRUD operations
-- ✅ Category management
-- ✅ Search, filter, and pagination
-- ✅ Product status management (ACTIVE, HIDDEN, SOLD)
-- ✅ Owner-based authorization
-
-### Smart Locker Integration
-- ✅ Multi-locker management
-- ✅ Compartment allocation and tracking
-- ✅ Locker/compartment status management
-- ✅ Mock IoT device service (production-ready interface)
-
-### Order Management
-- ✅ Complete order lifecycle (PENDING → DEPOSIT → PICKUP → COMPLETED)
-- ✅ Seller accept/reject orders
-- ✅ Buyer cancel orders
-- ✅ Automatic compartment allocation
-- ✅ 6-digit secure pickup code (BCrypt + AES-256-GCM encryption)
-- ✅ Max 5 pickup attempts
-- ✅ Auto-expiration after 48 hours
-- ✅ Admin order clearance
-
-### System Features
-- ✅ OpenAPI/Swagger documentation
-- ✅ Async email notifications
-- ✅ Scheduled token cleanup
-- ✅ Optimistic + Pessimistic locking for concurrency
-- ✅ Comprehensive error handling
-- ✅ Request validation
+1. **Xác thực & Phiên đăng nhập (`auth`, `user`):**
+   - Đăng ký tài khoản kèm xác thực email, ràng buộc độ tuổi hợp lệ.
+   - JWT Access Token (stateless) kết hợp Refresh Token lưu dạng HttpOnly Cookie, phát hiện tái sử dụng token (token reuse detection) và cơ chế blacklist khi đăng xuất/đổi mật khẩu.
+   - Giới hạn tần suất (rate limiting) cho các endpoint nhạy cảm.
+2. **Định danh sinh viên eKYC (`identity`, `infrastructure/ocr`):**
+   - Quy trình 3 bước khép kín theo phiên (`IdentityVerificationAttempt`): OCR CCCD -> Active Liveness + Passive Anti-Spoofing -> So khớp khuôn mặt 1:1.
+   - Fail-closed khi dịch vụ OCR không sẵn sàng hoặc phát hiện giả mạo; chỉ định danh được cấp trên Backend sau khi vượt qua đầy đủ điều kiện.
+3. **Marketplace mua bán & cho thuê (`marketplace`, `review`, `upload`):**
+   - Tin đăng hỗ trợ bán (`SALE`) và cho thuê theo ngày (`RENTAL`) kèm tiền cọc, đa ảnh/video qua Cloudinary (upload tập trung từ Backend kèm kiểm tra MIME + magic bytes).
+   - Tìm kiếm, lọc theo danh mục, khoảng giá, tủ đồ gắn kèm, phân trang và đánh giá sau giao dịch.
+4. **Thanh toán PayOS, Ví & Giải ngân (`payment`, `wallet`):**
+   - Tạo liên kết/mã QR thanh toán PayOS, xác thực chữ ký Webhook HMAC và đảm bảo idempotency khi xử lý thanh toán đồng thời.
+   - Hỗ trợ chế độ `PAYOS_SIMULATION_ENABLED=true` cho môi trường dev/demo cục bộ.
+   - Ghi có ví người bán khi hoàn tất giao nhận, hoàn tiền khi hủy/tranh chấp, quản lý tài khoản ngân hàng và yêu cầu rút tiền được Admin phê duyệt.
+5. **Giao nhận Smart Locker & Kiosk (`locker`, `order`):**
+   - Vòng đời đơn hàng đầy đủ: `PENDING_SELLER` -> `AWAITING_DEPOSIT` -> `READY_FOR_PICKUP` -> `COMPLETED` (hoặc hủy/hoàn trả với đơn thuê).
+   - Cấp phát ngăn tủ có khóa đồng thời (optimistic + pessimistic locking), mã PIN 6 chữ số mã hóa (BCrypt + AES-256-GCM), giới hạn số lần nhập sai tại Kiosk và tự động hủy đơn quá hạn.
+6. **Khiếu nại, Thông báo & Quản trị (`dispute`, `notification`, `admin`, `audit`):**
+   - Tạo tranh chấp gắn theo đơn hàng kèm minh chứng và quy trình phân xử của Admin.
+   - Nhật ký kiểm toán (`AuditLog`) cho sự kiện bảo mật, eKYC, thay đổi trạng thái đơn và quyết toán.
 
 ---
 
-## 🛠 Tech Stack
+## Tech Stack
 
-| Component | Technology | Version |
-|-----------|------------|---------|
-| **Language** | Java | 17 |
-| **Framework** | Spring Boot | 3.4.1 |
-| **Build Tool** | Maven | 3.8+ |
-| **Database** | PostgreSQL | 14+ |
-| **Migration** | Flyway | - |
-| **Security** | Spring Security + JWT | - |
-| **JWT Library** | jjwt | 0.12.3 |
-| **ORM** | Spring Data JPA / Hibernate | - |
-| **Validation** | Jakarta Bean Validation | - |
-| **Email** | Spring Mail | - |
-| **Cache** | Caffeine | - |
-| **API Docs** | Springdoc OpenAPI | 2.7.0 |
-| **Testing** | JUnit 5 + Mockito | - |
+| Thành phần | Công nghệ / Thư viện | Phiên bản / Ghi chú |
+|---|---|---|
+| Ngôn ngữ & Runtime | Java (Temurin) | `17` |
+| Framework | Spring Boot | `3.4.1` (Web, Security, Data JPA, Validation, Mail, Cache) |
+| Cơ sở dữ liệu | PostgreSQL + Flyway | PostgreSQL `14+`, Flyway migration `V1` đến `V22` |
+| Xác thực | Spring Security + JJWT | `jjwt` `0.12.3` |
+| Cache & Phân tán | Caffeine + Spring Data Redis | Bật/tắt Redis qua `REDIS_ENABLED` |
+| Thanh toán & Lưu trữ | PayOS Java SDK + Cloudinary | `payos-java` `2.0.1`, `cloudinary-http44` `1.36.0` |
+| Tài liệu API | Springdoc OpenAPI | `2.7.0` |
+| Kiểm thử | JUnit 5, Spring Test, Mockito, H2 | Profile `test` chạy H2 in-memory chế độ PostgreSQL |
 
 ---
 
-## 🏗 Architecture
+## Cấu trúc mã nguồn
 
-**Architecture Style:** Modular Monolith  
-**Pattern:** Package-by-Feature + Layered Architecture
-
-```
-com.campushub/
-├── CampusHubApplication.java    # Main application
-│
-├── common/                      # Shared infrastructure
-│   ├── bootstrap/              # Data seeders
-│   ├── config/                 # Spring configurations
-│   ├── email/                  # Email service
-│   ├── enums/                  # Shared enums
-│   ├── exception/              # Error handling
-│   ├── model/                  # Base entities
-│   └── security/               # JWT, encryption, auth
-│
-└── modules/                    # Business modules
-    ├── auth/                   # Authentication
-    ├── user/                   # User profiles
-    ├── marketplace/            # Products & categories
-    ├── locker/                 # Smart lockers
-    └── order/                  # Order management
-```
-
-Each module follows:
-```
-module/
-├── controller/    # REST endpoints
-├── dto/           # Request/Response DTOs
-├── entity/        # JPA Entities
-├── repository/    # Data access
-└── service/       # Business logic
-```
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-- **Java 17** or higher ([Download](https://adoptium.net/))
-- **Maven 3.8+** ([Download](https://maven.apache.org/download.cgi))
-- **PostgreSQL 14+** ([Download](https://www.postgresql.org/download/))
-- **Docker** (optional, for easy PostgreSQL + Mailpit setup)
-
-### Installation
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/canhhocit/CampusHub-Backend.git
-   cd CampusHub-Backend
-   ```
-
-2. **Start PostgreSQL and Mailpit (using Docker)**
-   ```bash
-   # PostgreSQL
-   docker run -d \
-     --name campushub-db \
-     -e POSTGRES_DB=campushub \
-     -e POSTGRES_USER=root \
-     -e POSTGRES_PASSWORD=rootpassword \
-     -p 5432:5432 \
-     postgres:14
-
-   # Mailpit (email testing UI at http://localhost:8025)
-   docker run -d \
-     --name campushub-mail \
-     -p 1025:1025 \
-     -p 8025:8025 \
-     axllent/mailpit
-   ```
-
-   Or install PostgreSQL natively and configure SMTP.
-
-### Configuration
-
-1. **Copy environment file**
-   ```bash
-   cp .env.example .env
-   ```
-
-2. **Edit `.env` file** (if needed)
-   ```env
-   # Database
-   DB_URL=jdbc:postgresql://localhost:5432/campushub
-   DB_USER=root
-   DB_PASSWORD=rootpassword
-
-   # Security (MUST change in production)
-   JWT_SECRET=your_secure_random_jwt_secret_min_32_bytes_length
-   PICKUP_ENCRYPTION_KEY=your_secure_random_pickup_aes_key_32_bytes
-
-   # Email (Mailpit for development)
-   MAIL_HOST=localhost
-   MAIL_PORT=1025
-
-   # Admin account (optional)
-   ADMIN_EMAIL=admin@campushub.com
-   ADMIN_PASSWORD=StrongAdminP@ssw0rd!
-
-   # Frontend URL
-   FRONTEND_URL=http://localhost:5173
-   CORS_ALLOWED_ORIGINS=http://localhost:5173
-   ```
-
-3. **Note on secrets:**
-   - `JWT_SECRET` must be at least 32 bytes
-   - `PICKUP_ENCRYPTION_KEY` must be exactly 32 bytes
-   - Never commit `.env` file to version control
-
-### Running the Application
-
-**Option 1: Using Maven wrapper**
-```bash
-./mvnw spring-boot:run
-```
-
-**Option 2: Build JAR and run**
-```bash
-./mvnw clean package -DskipTests
-java -jar target/backend-0.0.1-SNAPSHOT.jar
-```
-
-**Option 3: Using IDE**
-- Import as Maven project in IntelliJ IDEA or Eclipse
-- Run `CampusHubApplication.java`
-
-The application will start on `http://localhost:8080`
-
-**Flyway migrations will automatically run on startup.**
-
----
-
-## 📚 API Documentation
-
-Once the application is running, access the interactive API documentation:
-
-- **Swagger UI:** [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html)
-- **OpenAPI JSON:** [http://localhost:8080/v3/api-docs](http://localhost:8080/v3/api-docs)
-
-### API Overview
-
-| Endpoint Group | Base Path | Description |
-|----------------|-----------|-------------|
-| Authentication | `/api/v1/auth` | Register, login, logout, password reset |
-| Users | `/api/v1/users` | User profile management |
-| Categories | `/api/v1/categories` | Product categories (admin CRUD) |
-| Products | `/api/v1/products` | Product listings and management |
-| Lockers | `/api/v1/lockers` | Locker and compartment management |
-| Orders | `/api/v1/orders` | Order lifecycle and pickup |
-
-### Authentication
-
-Most endpoints require a JWT token. Include it in the `Authorization` header:
-
-```
-Authorization: Bearer <your_jwt_token>
-```
-
-**Getting a token:**
-```bash
-curl -X POST http://localhost:8080/api/v1/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{
-    "usernameOrEmail": "student1",
-    "password": "password123"
-  }'
-```
-
----
-
-## 💾 Database
-
-### Flyway Migrations
-
-Database schema is version-controlled using Flyway migrations:
-
-```
-src/main/resources/db/migration/
-├── V1__init.sql                          # Baseline
-├── V2__auth_schema.sql                   # Users, tokens
-├── V3__marketplace_schema.sql            # Categories, products
-├── V4__locker_schema.sql                 # Lockers, compartments
-├── V5__order_and_pickup_schema.sql       # Orders
-└── V6__order_expiration_and_security.sql # Security enhancements
-```
-
-### ERD (Entity Relationship Diagram)
-
-```
-users ──1:N──< products (owner)
-users ──1:N──< orders (buyer)
-users ──1:N──< orders (seller)
-users ──1:N──< refresh_tokens
-users ──1:N──< verification_tokens
-
-categories ──1:N──< products
-
-lockers ──1:N──< compartments
-lockers ──1:N──< orders
-compartments ──1:N──< orders
-
-products ──1:N──< orders
-```
-
-### Accessing the Database
-
-```bash
-# Using psql
-psql -h localhost -U root -d campushub
-
-# Using Docker
-docker exec -it campushub-db psql -U root -d campushub
-```
-
----
-
-## 🧪 Testing
-
-### Run All Tests
-
-```bash
-./mvnw test
-```
-
-### Run Specific Test
-
-```bash
-./mvnw test -Dtest=AuthIntegrationTest
-```
-
-### Test Coverage
-
-- ✅ Unit tests for security components
-- ✅ Integration tests for:
-  - Auth flows
-  - Marketplace operations
-  - Locker management
-  - Order lifecycle
-
-### Test Structure
-
-```
-src/test/java/com/campushub/
-├── CampusHubApplicationTests.java
-├── common/security/
-│   ├── AesEncryptionServiceTest.java
-│   └── JwtSecurityTest.java
-└── modules/
-    ├── auth/AuthIntegrationTest.java
-    ├── locker/LockerIntegrationTest.java
-    ├── marketplace/MarketplaceIntegrationTest.java
-    └── order/OrderIntegrationTest.java
-```
-
----
-
-## 📁 Project Structure
-
-```
+```text
 CampusHub-Backend/
-├── .env.example                # Environment variables template
-├── .gitignore                  # Git ignore rules
-├── pom.xml                     # Maven configuration
-├── mvnw                        # Maven wrapper (Unix)
-├── mvnw.cmd                    # Maven wrapper (Windows)
-├── README.md                   # This file
-│
+├── .github/workflows/ci.yml        # GitHub Actions: mvn -B clean test
+├── Dockerfile                      # Multi-stage build tối ưu 512MB RAM
+├── pom.xml                         # Quản lý dependency Maven
+├── .env.example                    # Mẫu biến môi trường chuẩn
 └── src/
     ├── main/
     │   ├── java/com/campushub/
-    │   │   ├── CampusHubApplication.java
-    │   │   ├── common/
-    │   │   └── modules/
-    │   │
+    │   │   ├── common/             # bootstrap, config, email, exception, model, security
+    │   │   ├── infrastructure/     # idempotency, ocr client, redis
+    │   │   └── modules/            # admin, audit, auth, dispute, identity, locker,
+    │   │                           # marketplace, notification, order, payment,
+    │   │                           # ping, review, upload, user, wallet
     │   └── resources/
     │       ├── application.yml
-    │       └── db/migration/
-    │
+    │       ├── application-prod.yml
+    │       └── db/migration/       # V1__init.sql .. V22__add_coordinates_to_lockers.sql
     └── test/
-        └── java/com/campushub/
+        ├── java/com/campushub/     # Unit tests & Integration tests (H2)
+        └── resources/
+            └── application-test.properties
 ```
 
 ---
 
-## 🔒 Security
+## Cài đặt và chạy cục bộ
 
-### Authentication
+### Yêu cầu tiên quyết
 
-- **JWT access token:** 15 minutes (configurable)
-- **Refresh token:** 7 days (configurable)
-- **Token storage:** 
-  - Access token in memory (client-side)
-  - Refresh token in HttpOnly cookie
-- **Token reuse detection:** All tokens revoked on reuse attempt
+- Java `17+`
+- Maven `3.8+`
+- PostgreSQL `14+` (hoặc Docker)
 
-### Password Security
+### Bước 1: Chuẩn bị PostgreSQL và SMTP test (Mailpit)
 
-- **Hashing:** BCrypt (via Spring Security)
-- **Password reset:** Token-based (24-hour expiration)
-- **Email verification:** Required for new accounts
+```bash
+docker run -d --name campushub-db \
+  -e POSTGRES_DB=campushub \
+  -e POSTGRES_USER=root \
+  -e POSTGRES_PASSWORD=rootpassword \
+  -p 5432:5432 postgres:14
 
-### Pickup Code Security
+docker run -d --name campushub-mail \
+  -p 1025:1025 -p 8025:8025 axllent/mailpit
+```
 
-- **Generation:** 6-digit SecureRandom
-- **Storage:**
-  - BCrypt hash for verification
-  - AES-256-GCM encryption for recovery
-- **Attempts:** Max 5 per order
-- **Expiration:** 48 hours from deposit
+### Bước 2: Cấu hình môi trường & khởi chạy
 
-### API Security
+```bash
+git clone https://github.com/canhhocit/CampusHub-Backend.git
+cd CampusHub-Backend
+cp .env.example .env
+mvn spring-boot:run
+```
 
-- **CORS:** Configurable allowed origins
-- **CSRF:** Enabled for cookie-based endpoints
-- **Rate Limiting:** In-memory (Caffeine) for:
-  - Registration: 5 req/15min/IP
-  - Login: 10 req/15min/IP
-  - Forgot password: 3 req/15min/IP
+> Trên PowerShell Windows, nếu cần nạp biến từ `.env` trước khi chạy, hãy cấu hình trực tiếp trong IDE hoặc export các biến trong `.env` vào phiên shell trước lệnh `mvn spring-boot:run`.
 
-### Roles
-
-- **STUDENT:** Default role, can buy/sell products
-- **ADMIN:** Full system access
+- API Base URL mặc định: `http://localhost:8080`
+- Swagger UI (môi trường dev): `http://localhost:8080/swagger-ui.html`
+- Mailpit UI: `http://localhost:8025`
 
 ---
 
-## 🤝 Contributing
+## Biến môi trường
 
-Contributions are welcome! Please follow these steps:
+Tham khảo đầy đủ tại [`.env.example`](.env.example). Các nhóm biến chính:
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add some amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-### Coding Standards
-
-- Follow Spring Boot best practices
-- Use package-by-feature organization
-- Write tests for new features
-- Update documentation for API changes
-- Follow existing code style
+| Nhóm | Biến tiêu biểu | Vai trò |
+|---|---|---|
+| Database | `DB_URL`, `DB_USER`, `DB_PASSWORD` | Kết nối PostgreSQL |
+| Security | `JWT_SECRET`, `PICKUP_ENCRYPTION_KEY`, `CORS_ALLOWED_ORIGINS` | Ký JWT & mã hóa PIN AES-256-GCM (khuyến nghị tối thiểu 32 bytes trên prod) |
+| Mail & Admin | `MAIL_HOST`, `MAIL_PORT`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Gửi mail xác thực và seed tài khoản Admin |
+| Cloudinary | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | Upload ảnh sản phẩm từ Backend |
+| PayOS | `PAYOS_CLIENT_ID`, `PAYOS_API_KEY`, `PAYOS_CHECKSUM_KEY`, `PAYOS_SIMULATION_ENABLED` | Thanh toán QR Pay-in & xác thực webhook |
+| OCR Service | `OCR_SERVICE_URL`, `OCR_API_KEY`, `OCR_CONNECT_TIMEOUT_MS`, `OCR_READ_TIMEOUT_MS` | Kết nối `CampusHub-OCR` kèm header `X-Internal-Api-Key` |
+| Runtime | `SPRING_PROFILES_ACTIVE`, `REDIS_ENABLED`, `PORT` | Chuyển `prod`/`dev`, bật Redis & cổng HTTP |
 
 ---
 
-## 📝 License
+## Bề mặt API chính
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
----
-
-## 👥 Authors
-
-- **canhhocit** - *Initial work* - [canhhocit](https://github.com/canhhocit)
-
----
-
-## 📞 Support
-
-For questions, issues, or suggestions:
-
-- **Email:** canhhuu26@gmail.com
-- **Issues:** [GitHub Issues](https://github.com/canhhocit/CampusHub-Backend/issues)
-
----
-
-## 🗺 Roadmap
-
-### Completed (MVP)
-- ✅ Authentication & Authorization
-- ✅ Marketplace (Products & Categories)
-- ✅ Smart Locker Management
-- ✅ Order Lifecycle
-- ✅ Pickup System
-- ✅ API Documentation
-
-### In Progress
-- 🔄 Frontend (React + TypeScript)
-- 🔄 Admin Dashboard
-- 🔄 Audit Logging
-- 🔄 In-app Notifications
-
-### Planned
-- 📋 Image upload service
-- 📋 Redis integration for distributed caching
-- 📋 Real IoT hardware integration
-- 📋 Payment gateway integration
-- 📋 Monitoring & Logging (ELK/Grafana)
-- 📋 CI/CD pipeline
-- 📋 Docker Compose for development
-- 📋 Kubernetes deployment
+| Prefix | Controller | Nhóm chức năng |
+|---|---|---|
+| `/api/v1/auth` | `AuthController` | Đăng ký, đăng nhập, refresh token, quên/đổi mật khẩu |
+| `/api/v1/users` | `UserController` | Hồ sơ cá nhân, đổi thông tin sinh viên |
+| `/api/v1/identity/attempts` | `IdentityVerificationController` | Phiên định danh eKYC (OCR -> Liveness -> Face Verify) |
+| `/api/v1` | `MarketplaceController` | Sản phẩm, danh mục, lọc tìm kiếm, tin đăng cá nhân |
+| `/api/v1/upload` | `UploadController` | Tải ảnh qua Cloudinary có kiểm tra magic bytes |
+| `/api/v1/orders` | `OrderController` | Đặt mua/thuê, xác nhận, gửi tủ, nhận hàng, hoàn trả |
+| `/api/v1/lockers`, `/api/v1/kiosk` | `LockerController`, `KioskController` | Quản lý tủ đồ & xác thực PIN tại Kiosk |
+| `/api/v1` | `PaymentController` | Tạo link/QR PayOS, webhook & kiểm tra trạng thái thanh toán |
+| `/api/v1/wallet`, `/api/v1/admin/payouts` | `WalletController`, `AdminPayoutController` | Số dư ví, lịch sử giao dịch, yêu cầu rút tiền & duyệt payout |
+| `/api/v1/orders/{orderId}/disputes`, `/api/v1/admin/disputes` | `DisputeController`, `AdminDisputeController` | Khiếu nại đơn hàng & xử lý tranh chấp |
+| `/api/v1` | `ReviewController` | Đánh giá giao dịch giữa người mua và người bán |
+| `/api/v1/notifications` | `NotificationController` | Thông báo trong hệ thống |
+| `/api/v1/admin`, `/api/v1/audit` | `AdminController`, `AuditController` | Dashboard quản trị, cấu hình phí, duyệt eKYC & audit log |
 
 ---
 
-## 📖 Additional Documentation
+## Kiểm thử và CI
 
-For more detailed information, see:
+Toàn bộ test chạy cô lập trên H2 in-memory với profile `test` (không cần PostgreSQL, Redis hay PayOS thật):
 
-- [Architecture Document](docs/architecture.md)
-- [Database Design](docs/database-design.md)
-- [API Contract](docs/api-contract.md)
-- [Security Design](docs/security-design.md)
+```bash
+mvn -B clean test
+```
+
+Để kiểm chứng tính độc lập thứ tự thực thi (giống môi trường Linux CI):
+
+```bash
+mvn -B clean test "-Dsurefire.runOrder=reversealphabetical"
+```
+
+Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) tự động chạy `mvn -B clean test` trên `ubuntu-latest` (Java 17 Temurin) cho mọi `push` và `pull_request` vào `main`.
 
 ---
 
-**Made with ❤️ for the student community**
+## Triển khai Docker
+
+`Dockerfile` sử dụng multi-stage build (Maven 3.9.6 + Eclipse Temurin 17 JRE Alpine), chạy dưới non-root user `spring` và cấu hình JVM an toàn cho container 512MB RAM (`-Xms256m -Xmx384m -XX:+UseG1GC`):
+
+```bash
+docker build -t campushub-backend .
+docker run --env-file .env -p 8080:8080 campushub-backend
+```
+
+---
+
+## Bảo mật và Giới hạn mô phỏng
+
+- Không commit `.env` hoặc secret thật lên repository; khi chạy ở môi trường production phải đặt `SPRING_PROFILES_ACTIVE=prod` và tắt các chế độ mô phỏng (`PAYOS_SIMULATION_ENABLED=false`).
+- Tầng phần cứng Smart Locker hiện sử dụng **Mock IoT Service** với đầy đủ interface chuyển đổi sang giao thức phần cứng thật (MQTT/REST) ở giai đoạn sau.
+
+---
+
+## Tác giả
+
+- **Dự án:** CampusHub
+- **Phát triển:** Phạm Hữu Cảnh
