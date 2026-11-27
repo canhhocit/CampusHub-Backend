@@ -40,7 +40,8 @@ import org.springframework.test.context.TestPropertySource;
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
     "PICKUP_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef",
-    "JWT_SECRET=test_production_secret_key_at_least_32_characters_long"
+    "JWT_SECRET=test_production_secret_key_at_least_32_characters_long",
+    "spring.datasource.url=jdbc:h2:mem:payment-prod-sim;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=3000"
 })
 public class PaymentProductionSimulationTest {
 
