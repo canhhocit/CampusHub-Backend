@@ -62,12 +62,25 @@ public class OcrProperties {
      */
     private Double faceMatchThreshold = 0.363;
 
+    /**
+     * Optional shared secret sent via X-Internal-Api-Key header to authenticate with CampusHub-OCR.
+     */
+    private String apiKey = "";
+
     public Double getFaceMatchThreshold() {
         return faceMatchThreshold;
     }
 
     public void setFaceMatchThreshold(Double faceMatchThreshold) {
         this.faceMatchThreshold = faceMatchThreshold;
+    }
+
+    public String getApiKey() {
+        return apiKey;
+    }
+
+    public void setApiKey(String apiKey) {
+        this.apiKey = apiKey;
     }
 
     public void setReadTimeoutMs(int readTimeoutMs) {

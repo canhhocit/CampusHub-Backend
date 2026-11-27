@@ -68,6 +68,9 @@ public class OrderService {
     private final Map<Long, String> activePickupCodes = new ConcurrentHashMap<>();
     private final SecureRandom secureRandom = new SecureRandom();
 
+    @org.springframework.beans.factory.annotation.Value("${app.order.require-payment-for-fulfillment:true}")
+    private boolean requirePaymentForFulfillment = true;
+
     public OrderService(OrderRepository orderRepository,
                         ProductRepository productRepository,
                         UserRepository userRepository,
@@ -529,6 +532,10 @@ public class OrderService {
             throw new AppException(ErrorCode.INVALID_ORDER_STATUS);
         }
 
+        if (requirePaymentForFulfillment && order.getPaymentStatus() != PaymentStatus.PAID) {
+            throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS, "Người mua chưa thanh toán ký quỹ Escrow cho đơn hàng này");
+        }
+
         Locker locker = order.getLocker();
         Compartment compartment = order.getCompartment();
         if (locker == null || compartment == null) {
@@ -616,6 +623,10 @@ public class OrderService {
 
         if (order.getStatus() != OrderStatus.READY_FOR_PICKUP) {
             throw new AppException(ErrorCode.INVALID_ORDER_STATUS);
+        }
+
+        if (requirePaymentForFulfillment && order.getPaymentStatus() != PaymentStatus.PAID) {
+            throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS, "Đơn hàng chưa hoàn tất thanh toán ký quỹ Escrow");
         }
 
         if (order.getPickupDeadline() != null && LocalDateTime.now().isAfter(order.getPickupDeadline())) {

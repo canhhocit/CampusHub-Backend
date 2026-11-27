@@ -20,12 +20,14 @@ import com.campushub.modules.notification.service.NotificationService;
 import com.campushub.modules.order.entity.Order;
 import com.campushub.modules.order.entity.OrderStatus;
 import com.campushub.modules.order.entity.OrderType;
+import com.campushub.modules.order.entity.PaymentStatus;
 import com.campushub.modules.order.repository.OrderRepository;
 import com.campushub.common.security.AesEncryptionService;
 import com.campushub.modules.order.service.MockLockerService;
 import com.campushub.modules.wallet.service.WalletService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,6 +53,9 @@ public class KioskService {
     private final AuditService auditService;
     private final KioskRateLimitService kioskRateLimitService;
     private final SecureRandom secureRandom = new SecureRandom();
+
+    @Value("${app.order.require-payment-for-fulfillment:true}")
+    private boolean requirePaymentForFulfillment = true;
 
     public KioskService(LockerRepository lockerRepository,
                         CompartmentRepository compartmentRepository,
@@ -91,11 +96,11 @@ public class KioskService {
 
         String pinCode = request.getPinCode();
 
-        // 1. Search candidate orders for this locker
-        List<Order> candidateOrders = orderRepository.findAll().stream()
-                .filter(o -> o.getLocker() != null && o.getLocker().getId().equals(lockerId))
-                .filter(o -> o.getStatus() == OrderStatus.READY_FOR_PICKUP || o.getStatus() == OrderStatus.READY_FOR_RETURN_PICKUP)
-                .toList();
+        // 1. Query only active pickup-ready orders assigned to this locker (indexed query, no full table scan)
+        List<Order> candidateOrders = orderRepository.findByLockerIdAndStatusIn(
+                lockerId,
+                List.of(OrderStatus.READY_FOR_PICKUP, OrderStatus.READY_FOR_RETURN_PICKUP)
+        );
 
         Order matchedOrder = null;
         boolean isReturnPickup = false;
@@ -118,10 +123,14 @@ public class KioskService {
 
         if (matchedOrder == null) {
             kioskRateLimitService.recordFailedAttempt(lockerId, clientIp);
-            log.warn("Kiosk PIN validation failed at locker #{} for pin: {}", lockerId, pinCode);
+            log.warn("Kiosk PIN validation failed at locker #{}", lockerId);
             auditService.log(AuditAction.ORDER_PICKUP_FAILED, AuditEntityType.LOCKER, lockerId,
                     "Kiosk PIN validation failed", false, ErrorCode.INVALID_PICKUP_CODE.name());
             throw new AppException(ErrorCode.INVALID_PICKUP_CODE, "Mã PIN không đúng hoặc đơn hàng không thuộc tủ này");
+        }
+
+        if (requirePaymentForFulfillment && matchedOrder.getPaymentStatus() != PaymentStatus.PAID) {
+            throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS, "Đơn hàng chưa hoàn tất thanh toán ký quỹ Escrow");
         }
 
         // Reset rate limit counter on success
@@ -223,19 +232,36 @@ public class KioskService {
 
     @Transactional
     public KioskActionResponse processDepositByOrderNumber(Long lockerId, KioskDepositRequest request) {
+        return processDepositByOrderNumber(lockerId, request, null);
+    }
+
+    @Transactional
+    public KioskActionResponse processDepositByOrderNumber(Long lockerId, KioskDepositRequest request, String clientIp) {
+        kioskRateLimitService.checkRateLimit(lockerId, clientIp);
+
         Locker locker = lockerRepository.findById(lockerId)
                 .orElseThrow(() -> new AppException(ErrorCode.LOCKER_NOT_FOUND));
 
         String orderNum = request.getOrderNumber().trim();
         Order order = orderRepository.findByOrderNumber(orderNum)
-                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn hàng với mã: " + orderNum));
+                .orElse(null);
 
-        if (!order.getLocker().getId().equals(lockerId)) {
+        if (order == null || order.getLocker() == null || !order.getLocker().getId().equals(lockerId)) {
+            kioskRateLimitService.recordFailedAttempt(lockerId, clientIp);
+            if (order == null) {
+                throw new AppException(ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn hàng với mã: " + orderNum);
+            }
             throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Đơn hàng này được chỉ định ở trạm tủ khác");
         }
 
+        kioskRateLimitService.resetFailedAttempts(lockerId, clientIp);
+
         if (order.getStatus() != OrderStatus.AWAITING_DEPOSIT) {
             throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Đơn hàng không ở trạng thái chờ nạp đồ vào tủ");
+        }
+
+        if (requirePaymentForFulfillment && order.getPaymentStatus() != PaymentStatus.PAID) {
+            throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS, "Người mua chưa hoàn tất thanh toán ký quỹ Escrow cho đơn hàng này");
         }
 
         Compartment compartment = order.getCompartment();

@@ -19,6 +19,7 @@ public class PaymentResponse {
     private String qrCode;
     private String message;
     private LocalDateTime paidAt;
+    private boolean simulationAllowed;
 
     public boolean isSuccess() {
         return success;
@@ -106,5 +107,13 @@ public class PaymentResponse {
 
     public void setPaidAt(LocalDateTime paidAt) {
         this.paidAt = paidAt;
+    }
+
+    public boolean isSimulationAllowed() {
+        return simulationAllowed;
+    }
+
+    public void setSimulationAllowed(boolean simulationAllowed) {
+        this.simulationAllowed = simulationAllowed;
     }
 }

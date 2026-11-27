@@ -71,9 +71,11 @@ public class KioskController {
     @Operation(summary = "Nhập mã đơn hàng tại màn hình Kiosk để mở ngăn gửi đồ")
     public ResponseEntity<KioskActionResponse> depositByOrderNumber(
             @PathVariable Long lockerId,
-            @Valid @RequestBody KioskDepositRequest request
+            @Valid @RequestBody KioskDepositRequest request,
+            jakarta.servlet.http.HttpServletRequest httpRequest
     ) {
-        return ResponseEntity.ok(kioskService.processDepositByOrderNumber(lockerId, request));
+        String clientIp = extractClientIp(httpRequest);
+        return ResponseEntity.ok(kioskService.processDepositByOrderNumber(lockerId, request, clientIp));
     }
 }
 

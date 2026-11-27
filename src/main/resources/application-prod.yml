@@ -5,6 +5,12 @@ spring:
       hibernate:
         "[format_sql]": false
 
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
 app:
   jwt:
     cookie-secure: true
@@ -13,5 +19,7 @@ app:
     pickup-encryption-key: ${PICKUP_ENCRYPTION_KEY}
   payos:
     simulation-enabled: false
+  order:
+    require-payment-for-fulfillment: true
   ping:
     enabled: ${SELF_PING_ENABLED:true}

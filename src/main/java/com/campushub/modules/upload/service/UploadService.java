@@ -7,7 +7,10 @@ import com.cloudinary.Cloudinary;
 import com.cloudinary.utils.ObjectUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -34,6 +37,9 @@ public class UploadService {
 
     private final Cloudinary cloudinary;
     private final SystemSettingService systemSettingService;
+
+    @Autowired(required = false)
+    private Environment environment;
 
     @Value("${app.cloudinary.cloud-name:}")
     private String cloudName;
@@ -145,6 +151,10 @@ public class UploadService {
     }
 
     private String storeLocally(MultipartFile file, String subDir) throws IOException {
+        if (environment != null && environment.acceptsProfiles(Profiles.of("prod", "production"))) {
+            log.error("Refusing local disk storage in production profile because Cloudinary is not configured.");
+            throw new AppException(ErrorCode.UPLOAD_FAILED);
+        }
         String uploadBasePath = System.getProperty("user.dir") + File.separator + "uploads" + File.separator + subDir;
         Path dirPath = Paths.get(uploadBasePath);
         if (!Files.exists(dirPath)) {

@@ -18,6 +18,9 @@ import com.campushub.modules.wallet.service.WalletService;
 import com.campushub.modules.locker.entity.Compartment;
 import com.campushub.modules.locker.entity.CompartmentStatus;
 import com.campushub.modules.locker.repository.CompartmentRepository;
+import com.campushub.modules.marketplace.entity.Product;
+import com.campushub.modules.marketplace.entity.ProductStatus;
+import com.campushub.modules.marketplace.repository.ProductRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -40,19 +43,22 @@ public class DisputeService {
     private final WalletService walletService;
     private final NotificationService notificationService;
     private final CompartmentRepository compartmentRepository;
+    private final ProductRepository productRepository;
 
     public DisputeService(OrderDisputeRepository disputeRepository,
                           OrderRepository orderRepository,
                           UserRepository userRepository,
                           WalletService walletService,
                           NotificationService notificationService,
-                          CompartmentRepository compartmentRepository) {
+                          CompartmentRepository compartmentRepository,
+                          ProductRepository productRepository) {
         this.disputeRepository = disputeRepository;
         this.orderRepository = orderRepository;
         this.userRepository = userRepository;
         this.walletService = walletService;
         this.notificationService = notificationService;
         this.compartmentRepository = compartmentRepository;
+        this.productRepository = productRepository;
     }
 
     @Transactional
@@ -160,8 +166,27 @@ public class DisputeService {
         dispute.setResolvedAt(LocalDateTime.now());
 
         if (resolution == DisputeStatus.RESOLVED_REFUND_BUYER) {
-            // Refund buyer
+            // Refund buyer and synchronize order/product lifecycle
             walletService.refundOrderPayment(order, "Hoàn tiền do khiếu nại được chấp thuận: " + dispute.getReason().getDescription());
+
+            order.setRefundedAt(LocalDateTime.now());
+            order.setEncryptedPickupCode(null);
+            order.setPickupCodeHash(null);
+            order.setEncryptedReturnPickupCode(null);
+            order.setReturnPickupCodeHash(null);
+            if (order.getStatus() != OrderStatus.CANCELLED
+                    && order.getStatus() != OrderStatus.REJECTED
+                    && order.getStatus() != OrderStatus.EXPIRED) {
+                order.setStatus(OrderStatus.CANCELLED);
+                order.setCancelledAt(LocalDateTime.now());
+            }
+            orderRepository.save(order);
+
+            Product disputedProduct = order.getProduct();
+            if (disputedProduct != null && (disputedProduct.getStatus() == ProductStatus.RENTED || disputedProduct.getStatus() == ProductStatus.SOLD)) {
+                disputedProduct.setStatus(ProductStatus.HIDDEN);
+                productRepository.save(disputedProduct);
+            }
 
             notificationService.createNotification(
                     order.getBuyer(),

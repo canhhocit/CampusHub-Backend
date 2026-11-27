@@ -67,6 +67,7 @@ app:
     url: ${FRONTEND_URL:http://localhost:5173}
   order:
     expiration-check-interval-ms: ${ORDER_EXPIRATION_CHECK_INTERVAL_MS:60000}
+    require-payment-for-fulfillment: ${ORDER_REQUIRE_PAYMENT_FOR_FULFILLMENT:true}
   cloudinary:
     cloud-name: ${CLOUDINARY_CLOUD_NAME:}
     api-key: ${CLOUDINARY_API_KEY:}
@@ -83,7 +84,8 @@ app:
     url: ${SELF_PING_URL:${RENDER_EXTERNAL_URL:}}
     interval-ms: ${SELF_PING_INTERVAL_MS:300000}
   ocr:
-    base-url: ${OCR_SERVICE_URL:http://localhost:8081}
+    base-url: ${OCR_SERVICE_URL:http://localhost:8001}
+    api-key: ${OCR_API_KEY:}
     connect-timeout-ms: ${OCR_CONNECT_TIMEOUT_MS:2000}
     read-timeout-ms: ${OCR_READ_TIMEOUT_MS:8000}
   identity:

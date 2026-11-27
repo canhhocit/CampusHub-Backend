@@ -9,15 +9,19 @@ import com.campushub.modules.marketplace.repository.CategoryRepository;
 import com.campushub.modules.marketplace.repository.ProductRepository;
 import com.campushub.modules.order.entity.Order;
 import com.campushub.modules.order.entity.OrderStatus;
+import com.campushub.modules.order.entity.PaymentMethod;
 import com.campushub.modules.order.entity.PaymentStatus;
 import com.campushub.modules.order.repository.OrderRepository;
+import com.campushub.modules.payment.dto.PaymentCreateRequest;
 import com.campushub.modules.user.entity.User;
 import com.campushub.modules.user.repository.UserRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -42,6 +46,9 @@ public class PaymentProductionSimulationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @Autowired
     private UserRepository userRepository;
@@ -118,5 +125,29 @@ public class PaymentProductionSimulationTest {
 
         Order updated = orderRepository.findById(order.getId()).orElseThrow();
         assertEquals(PaymentStatus.UNPAID, updated.getPaymentStatus());
+    }
+
+    @Test
+    @WithMockUser(username = "buyer_prod_test")
+    void testMockPaymentMethodBlockedInProductionProfile() throws Exception {
+        PaymentCreateRequest req = new PaymentCreateRequest();
+        req.setPaymentMethod(PaymentMethod.MOCK);
+
+        mockMvc.perform(post("/api/v1/orders/" + order.getId() + "/pay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(req)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("SIMULATION_NOT_ALLOWED"));
+
+        Order updated = orderRepository.findById(order.getId()).orElseThrow();
+        assertEquals(PaymentStatus.UNPAID, updated.getPaymentStatus());
+    }
+
+    @Test
+    @WithMockUser(username = "seller_prod_test")
+    void testUnpaidOrderDepositBlockedInProductionProfile() throws Exception {
+        mockMvc.perform(post("/api/v1/orders/" + order.getId() + "/deposit"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_PAYMENT_STATUS"));
     }
 }

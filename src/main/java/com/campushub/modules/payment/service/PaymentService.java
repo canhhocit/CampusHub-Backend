@@ -58,7 +58,10 @@ public class PaymentService {
 
         PaymentMethod method = request.getPaymentMethod();
         if (method == PaymentMethod.MOCK) {
-            // Luồng 1: Thanh toán giả lập (Demo tức thì)
+            if (!payOSService.isSimulationAllowed()) {
+                throw new AppException(ErrorCode.SIMULATION_NOT_ALLOWED);
+            }
+            // Luồng 1: Thanh toán giả lập (Demo tức thì - chỉ cho phép ở dev/test)
             order.setPaymentMethod(PaymentMethod.MOCK);
             order.setPaymentStatus(PaymentStatus.PAID);
             order.setPaymentPaidAt(LocalDateTime.now());
@@ -260,6 +263,7 @@ public class PaymentService {
         response.setTotalAmount(order.getTotalAmount());
         response.setPayosOrderCode(order.getPayosOrderCode());
         response.setPaidAt(order.getPaymentPaidAt());
+        response.setSimulationAllowed(payOSService.isSimulationAllowed());
         return response;
     }
 }
