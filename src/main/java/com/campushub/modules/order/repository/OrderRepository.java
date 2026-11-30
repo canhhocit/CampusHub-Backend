@@ -24,7 +24,7 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
 
     Optional<Order> findByOrderNumber(String orderNumber);
 
-    @Query("SELECT o FROM Order o WHERE o.locker.id = :lockerId AND o.status IN :statuses")
+    @Query("SELECT o FROM Order o LEFT JOIN o.returnCompartment rc WHERE (o.locker.id = :lockerId OR rc.locker.id = :lockerId) AND o.status IN :statuses")
     java.util.List<Order> findByLockerIdAndStatusIn(@Param("lockerId") Long lockerId, @Param("statuses") Collection<OrderStatus> statuses);
 
     Optional<Order> findByPayosOrderCode(Long payosOrderCode);

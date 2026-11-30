@@ -6,6 +6,7 @@ import com.campushub.modules.locker.service.KioskService;
 import com.campushub.modules.locker.service.LockerService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -48,17 +49,74 @@ public class KioskController {
     }
 
     @PostMapping("/lockers/{lockerId}/pickup")
-    @Operation(summary = "Nhập mã PIN 6 số tại màn hình Kiosk để mở ngăn nhận đồ")
+    @Operation(summary = "Nhập mã PIN 6 số tại màn hình Kiosk để mở ngăn nhận đồ (1 bước)")
     public ResponseEntity<KioskActionResponse> pickupByPin(
             @PathVariable Long lockerId,
             @Valid @RequestBody KioskPickupRequest request,
-            jakarta.servlet.http.HttpServletRequest httpRequest
+            HttpServletRequest httpRequest
     ) {
-        String clientIp = extractClientIp(httpRequest);
-        return ResponseEntity.ok(kioskService.processPickupByPin(lockerId, request, clientIp));
+        return ResponseEntity.ok(kioskService.processPickupByPin(lockerId, request, extractClientIp(httpRequest)));
     }
 
-    private String extractClientIp(jakarta.servlet.http.HttpServletRequest request) {
+    @PostMapping("/lockers/{lockerId}/deposit")
+    @Operation(summary = "Nhập mã đơn hàng tại màn hình Kiosk để mở ngăn gửi hoặc trả đồ thuê (1 bước)")
+    public ResponseEntity<KioskActionResponse> depositByOrderNumber(
+            @PathVariable Long lockerId,
+            @Valid @RequestBody KioskDepositRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        return ResponseEntity.ok(kioskService.processDepositByOrderNumber(lockerId, request, extractClientIp(httpRequest)));
+    }
+
+    @PostMapping("/lockers/{lockerId}/sessions/pickup")
+    @Operation(summary = "Pha 1: Xác thực mã PIN 6 số và mở chốt ngăn tủ (chưa chốt đơn)")
+    public ResponseEntity<KioskActionResponse> openPickupSession(
+            @PathVariable Long lockerId,
+            @Valid @RequestBody KioskPickupRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        return ResponseEntity.ok(kioskService.openPickupSession(lockerId, request, extractClientIp(httpRequest)));
+    }
+
+    @PostMapping("/lockers/{lockerId}/sessions/deposit")
+    @Operation(summary = "Pha 1: Xác thực mã đơn gửi/trả đồ và mở chốt ngăn tủ (chưa chốt đơn)")
+    public ResponseEntity<KioskActionResponse> openDepositSession(
+            @PathVariable Long lockerId,
+            @Valid @RequestBody KioskDepositRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        return ResponseEntity.ok(kioskService.openDepositSession(lockerId, request, extractClientIp(httpRequest)));
+    }
+
+    @PostMapping("/lockers/{lockerId}/sessions/{sessionToken}/confirm")
+    @Operation(summary = "Pha 2: Xác nhận cảm biến vật thể & đóng cửa tủ để hoàn tất giao dịch")
+    public ResponseEntity<KioskActionResponse> confirmSession(
+            @PathVariable Long lockerId,
+            @PathVariable String sessionToken,
+            @RequestBody(required = false) KioskSessionConfirmRequest request
+    ) {
+        return ResponseEntity.ok(kioskService.confirmSession(lockerId, sessionToken, request));
+    }
+
+    @PostMapping("/lockers/{lockerId}/sessions/{sessionToken}/reopen")
+    @Operation(summary = "Mở lại chốt ngăn tủ trong phiên đang mở (trường hợp quên lấy/bỏ sót đồ)")
+    public ResponseEntity<KioskActionResponse> reopenSession(
+            @PathVariable Long lockerId,
+            @PathVariable String sessionToken
+    ) {
+        return ResponseEntity.ok(kioskService.reopenSession(lockerId, sessionToken));
+    }
+
+    @PostMapping("/lockers/{lockerId}/sessions/{sessionToken}/cancel")
+    @Operation(summary = "Hủy phiên mở tủ an toàn mà không làm thay đổi trạng thái đơn hàng")
+    public ResponseEntity<KioskActionResponse> cancelSession(
+            @PathVariable Long lockerId,
+            @PathVariable String sessionToken
+    ) {
+        return ResponseEntity.ok(kioskService.cancelSession(lockerId, sessionToken));
+    }
+
+    private String extractClientIp(HttpServletRequest request) {
         if (request == null) return null;
         String xf = request.getHeader("X-Forwarded-For");
         if (xf != null && !xf.isBlank()) {
@@ -66,16 +124,4 @@ public class KioskController {
         }
         return request.getRemoteAddr();
     }
-
-    @PostMapping("/lockers/{lockerId}/deposit")
-    @Operation(summary = "Nhập mã đơn hàng tại màn hình Kiosk để mở ngăn gửi đồ")
-    public ResponseEntity<KioskActionResponse> depositByOrderNumber(
-            @PathVariable Long lockerId,
-            @Valid @RequestBody KioskDepositRequest request,
-            jakarta.servlet.http.HttpServletRequest httpRequest
-    ) {
-        String clientIp = extractClientIp(httpRequest);
-        return ResponseEntity.ok(kioskService.processDepositByOrderNumber(lockerId, request, clientIp));
-    }
 }
-

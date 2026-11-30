@@ -2,12 +2,15 @@ package com.campushub.modules.locker.service;
 
 import com.campushub.common.exception.AppException;
 import com.campushub.common.exception.ErrorCode;
+import com.campushub.common.security.AesEncryptionService;
+import com.campushub.infrastructure.redis.RedisResilientService;
 import com.campushub.modules.audit.entity.AuditAction;
 import com.campushub.modules.audit.entity.AuditEntityType;
 import com.campushub.modules.audit.service.AuditService;
 import com.campushub.modules.locker.dto.KioskActionResponse;
 import com.campushub.modules.locker.dto.KioskDepositRequest;
 import com.campushub.modules.locker.dto.KioskPickupRequest;
+import com.campushub.modules.locker.dto.KioskSessionConfirmRequest;
 import com.campushub.modules.locker.entity.Compartment;
 import com.campushub.modules.locker.entity.CompartmentStatus;
 import com.campushub.modules.locker.entity.Locker;
@@ -22,7 +25,6 @@ import com.campushub.modules.order.entity.OrderStatus;
 import com.campushub.modules.order.entity.OrderType;
 import com.campushub.modules.order.entity.PaymentStatus;
 import com.campushub.modules.order.repository.OrderRepository;
-import com.campushub.common.security.AesEncryptionService;
 import com.campushub.modules.order.service.MockLockerService;
 import com.campushub.modules.wallet.service.WalletService;
 import org.slf4j.Logger;
@@ -33,13 +35,18 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 public class KioskService {
 
     private static final Logger log = LoggerFactory.getLogger(KioskService.class);
+    private static final String SESSION_KEY_PREFIX = "kiosk:session:";
+    private static final Duration SESSION_TTL = Duration.ofMinutes(2);
 
     private final LockerRepository lockerRepository;
     private final CompartmentRepository compartmentRepository;
@@ -52,6 +59,7 @@ public class KioskService {
     private final NotificationService notificationService;
     private final AuditService auditService;
     private final KioskRateLimitService kioskRateLimitService;
+    private final RedisResilientService redisResilientService;
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Value("${app.order.require-payment-for-fulfillment:true}")
@@ -67,7 +75,8 @@ public class KioskService {
                         WalletService walletService,
                         NotificationService notificationService,
                         AuditService auditService,
-                        KioskRateLimitService kioskRateLimitService) {
+                        KioskRateLimitService kioskRateLimitService,
+                        RedisResilientService redisResilientService) {
         this.lockerRepository = lockerRepository;
         this.compartmentRepository = compartmentRepository;
         this.orderRepository = orderRepository;
@@ -79,7 +88,16 @@ public class KioskService {
         this.notificationService = notificationService;
         this.auditService = auditService;
         this.kioskRateLimitService = kioskRateLimitService;
+        this.redisResilientService = redisResilientService;
     }
+
+    private record PickupMatch(Order order, Compartment compartment, boolean isReturnPickup) {}
+    private record DepositMatch(Order order, Compartment compartment, boolean isReturnDeposit) {}
+    private record KioskSessionData(Long lockerId, Long orderId, String actionType, Long compartmentId) {}
+
+    // =========================================================================
+    // 1-STEP LEGACY / DIRECT API (Backwards Compatible)
+    // =========================================================================
 
     @Transactional
     public KioskActionResponse processPickupByPin(Long lockerId, KioskPickupRequest request) {
@@ -88,15 +106,193 @@ public class KioskService {
 
     @Transactional
     public KioskActionResponse processPickupByPin(Long lockerId, KioskPickupRequest request, String clientIp) {
-        // Enforce Kiosk Brute-Force Rate Limiting
+        Locker locker = getLockerOrThrow(lockerId);
+        PickupMatch match = validatePickupPin(lockerId, request.getPinCode(), clientIp);
+
+        if (!mockLockerService.openForPickup(locker, match.compartment())) {
+            throw new AppException(ErrorCode.MOCK_IOT_DEVICE_ERROR);
+        }
+        return finalizePickup(locker, match.order(), match.compartment(), match.isReturnPickup());
+    }
+
+    @Transactional
+    public KioskActionResponse processDepositByOrderNumber(Long lockerId, KioskDepositRequest request) {
+        return processDepositByOrderNumber(lockerId, request, null);
+    }
+
+    @Transactional
+    public KioskActionResponse processDepositByOrderNumber(Long lockerId, KioskDepositRequest request, String clientIp) {
+        Locker locker = getLockerOrThrow(lockerId);
+        DepositMatch match = validateDepositOrder(lockerId, request.getOrderNumber(), clientIp);
+
+        if (!mockLockerService.openForDeposit(locker, match.compartment())) {
+            throw new AppException(ErrorCode.MOCK_IOT_DEVICE_ERROR);
+        }
+        return finalizeDeposit(locker, match.order(), match.compartment(), match.isReturnDeposit());
+    }
+
+    // =========================================================================
+    // 2-PHASE REALISTIC HARDWARE SESSION API (Open -> Sensor & Close / Reopen)
+    // =========================================================================
+
+    @Transactional(readOnly = true)
+    public KioskActionResponse openPickupSession(Long lockerId, KioskPickupRequest request, String clientIp) {
+        Locker locker = getLockerOrThrow(lockerId);
+        PickupMatch match = validatePickupPin(lockerId, request.getPinCode(), clientIp);
+
+        if (!mockLockerService.openForPickup(locker, match.compartment())) {
+            throw new AppException(ErrorCode.MOCK_IOT_DEVICE_ERROR);
+        }
+
+        String actionType = match.isReturnPickup() ? "RETURN_PICKUP" : "BUYER_PICKUP";
+        String token = createSession(lockerId, match.order().getId(), actionType, match.compartment().getId());
+
+        KioskActionResponse response = buildBaseResponse(locker, match.order(), match.compartment(), actionType);
+        response.setDoorState("OPEN");
+        response.setSessionToken(token);
+        response.setSensorItemDetected(true);
+        response.setMessage(String.format(
+                "Đã mở chốt ngăn %s. Vui lòng lấy sản phẩm '%s' ra khỏi ngăn và đóng cửa tủ để hoàn tất.",
+                match.compartment().getCode(),
+                match.order().getProduct() != null ? match.order().getProduct().getTitle() : match.order().getOrderNumber()
+        ));
+        return response;
+    }
+
+    @Transactional(readOnly = true)
+    public KioskActionResponse openDepositSession(Long lockerId, KioskDepositRequest request, String clientIp) {
+        Locker locker = getLockerOrThrow(lockerId);
+        DepositMatch match = validateDepositOrder(lockerId, request.getOrderNumber(), clientIp);
+
+        if (!mockLockerService.openForDeposit(locker, match.compartment())) {
+            throw new AppException(ErrorCode.MOCK_IOT_DEVICE_ERROR);
+        }
+
+        String actionType = match.isReturnDeposit() ? "RETURN_DEPOSIT" : "SELLER_DEPOSIT";
+        String token = createSession(lockerId, match.order().getId(), actionType, match.compartment().getId());
+
+        KioskActionResponse response = buildBaseResponse(locker, match.order(), match.compartment(), actionType);
+        response.setDoorState("OPEN");
+        response.setSessionToken(token);
+        response.setSensorItemDetected(false);
+        response.setMessage(String.format(
+                "Đã mở chốt ngăn %s. Vui lòng đặt sản phẩm '%s' vào bên trong và đóng chặt cửa tủ.",
+                match.compartment().getCode(),
+                match.order().getProduct() != null ? match.order().getProduct().getTitle() : match.order().getOrderNumber()
+        ));
+        return response;
+    }
+
+    @Transactional
+    public KioskActionResponse confirmSession(Long lockerId, String sessionToken, KioskSessionConfirmRequest request) {
+        KioskSessionData session = getSessionOrThrow(lockerId, sessionToken);
+        Locker locker = getLockerOrThrow(lockerId);
+        Order order = orderRepository.findByIdWithLock(session.orderId())
+                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        Compartment compartment = compartmentRepository.findByIdWithLock(session.compartmentId())
+                .orElseThrow(() -> new AppException(ErrorCode.COMPARTMENT_NOT_FOUND));
+
+        boolean isDeposit = "SELLER_DEPOSIT".equals(session.actionType()) || "RETURN_DEPOSIT".equals(session.actionType());
+        boolean sensorDetected = request != null && request.getSensorItemDetected() != null
+                ? request.getSensorItemDetected()
+                : isDeposit;
+
+        if (isDeposit && !sensorDetected) {
+            throw new AppException(
+                    ErrorCode.KIOSK_SENSOR_CHECK_FAILED,
+                    "Cảm biến ngăn tủ chưa phát hiện vật phẩm bên trong. Vui lòng mở lại ngăn để đặt hàng hoặc hủy phiên."
+            );
+        }
+        if (!isDeposit && sensorDetected) {
+            throw new AppException(
+                    ErrorCode.KIOSK_SENSOR_CHECK_FAILED,
+                    "Cảm biến phát hiện vẫn còn vật phẩm trong ngăn tủ. Vui lòng mở lại ngăn và lấy hết đồ trước khi đóng cửa."
+            );
+        }
+
+        KioskActionResponse response;
+        if (isDeposit) {
+            boolean isReturnDeposit = "RETURN_DEPOSIT".equals(session.actionType());
+            response = finalizeDeposit(locker, order, compartment, isReturnDeposit);
+        } else {
+            boolean isReturnPickup = "RETURN_PICKUP".equals(session.actionType());
+            response = finalizePickup(locker, order, compartment, isReturnPickup);
+        }
+
+        response.setSensorItemDetected(sensorDetected);
+        deleteSession(sessionToken);
+        return response;
+    }
+
+    @Transactional(readOnly = true)
+    public KioskActionResponse reopenSession(Long lockerId, String sessionToken) {
+        KioskSessionData session = getSessionOrThrow(lockerId, sessionToken);
+        Locker locker = getLockerOrThrow(lockerId);
+        Order order = orderRepository.findById(session.orderId())
+                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        Compartment compartment = compartmentRepository.findById(session.compartmentId())
+                .orElseThrow(() -> new AppException(ErrorCode.COMPARTMENT_NOT_FOUND));
+
+        boolean isDeposit = "SELLER_DEPOSIT".equals(session.actionType()) || "RETURN_DEPOSIT".equals(session.actionType());
+        boolean opened = isDeposit
+                ? mockLockerService.openForDeposit(locker, compartment)
+                : mockLockerService.openForPickup(locker, compartment);
+        if (!opened) {
+            throw new AppException(ErrorCode.MOCK_IOT_DEVICE_ERROR);
+        }
+
+        // Refresh session TTL
+        saveSession(sessionToken, session);
+
+        KioskActionResponse response = buildBaseResponse(locker, order, compartment, session.actionType());
+        response.setDoorState("OPEN");
+        response.setSessionToken(sessionToken);
+        response.setMessage(String.format("Đã kích hoạt mở lại chốt ngăn %s (Mô phỏng). Vui lòng kiểm tra ngăn tủ rồi đóng cửa.", compartment.getCode()));
+        return response;
+    }
+
+    public KioskActionResponse cancelSession(Long lockerId, String sessionToken) {
+        KioskSessionData session = getSessionOrThrow(lockerId, sessionToken);
+        Locker locker = getLockerOrThrow(lockerId);
+        Order order = orderRepository.findById(session.orderId()).orElse(null);
+        Compartment compartment = compartmentRepository.findById(session.compartmentId()).orElse(null);
+
+        deleteSession(sessionToken);
+        log.info("Kiosk session {} cancelled at locker #{} for order #{}", sessionToken, lockerId, session.orderId());
+
+        KioskActionResponse response = new KioskActionResponse();
+        response.setSuccess(true);
+        response.setActionType("SESSION_CANCELLED");
+        response.setLockerId(locker.getId());
+        response.setLockerCode(locker.getCode());
+        response.setLockerName(locker.getName());
+        if (compartment != null) {
+            response.setCompartmentId(compartment.getId());
+            response.setCompartmentCode(compartment.getCode());
+        }
+        if (order != null) {
+            response.setOrderId(order.getId());
+            response.setOrderNumber(order.getOrderNumber());
+            response.setOrderStatus(order.getStatus().name());
+        }
+        response.setDoorState("CLOSED");
+        response.setMessage("Đã hủy phiên thao tác tủ an toàn. Trạng thái đơn hàng được giữ nguyên.");
+        response.setTimestamp(Instant.now().toString());
+        return response;
+    }
+
+    // =========================================================================
+    // INTERNAL VALIDATION & COMPLETION HELPERS
+    // =========================================================================
+
+    private Locker getLockerOrThrow(Long lockerId) {
+        return lockerRepository.findById(lockerId)
+                .orElseThrow(() -> new AppException(ErrorCode.LOCKER_NOT_FOUND));
+    }
+
+    private PickupMatch validatePickupPin(Long lockerId, String pinCode, String clientIp) {
         kioskRateLimitService.checkRateLimit(lockerId, clientIp);
 
-        Locker locker = lockerRepository.findById(lockerId)
-                .orElseThrow(() -> new AppException(ErrorCode.LOCKER_NOT_FOUND));
-
-        String pinCode = request.getPinCode();
-
-        // 1. Query only active pickup-ready orders assigned to this locker (indexed query, no full table scan)
         List<Order> candidateOrders = orderRepository.findByLockerIdAndStatusIn(
                 lockerId,
                 List.of(OrderStatus.READY_FOR_PICKUP, OrderStatus.READY_FOR_RETURN_PICKUP)
@@ -106,18 +302,24 @@ public class KioskService {
         boolean isReturnPickup = false;
 
         for (Order o : candidateOrders) {
-            if (o.getStatus() == OrderStatus.READY_FOR_PICKUP && o.getPickupCodeHash() != null) {
-                if (passwordEncoder.matches(pinCode, o.getPickupCodeHash())) {
-                    matchedOrder = o;
-                    isReturnPickup = false;
-                    break;
-                }
-            } else if (o.getStatus() == OrderStatus.READY_FOR_RETURN_PICKUP && o.getReturnPickupCodeHash() != null) {
-                if (passwordEncoder.matches(pinCode, o.getReturnPickupCodeHash())) {
-                    matchedOrder = o;
-                    isReturnPickup = true;
-                    break;
-                }
+            if (o.getStatus() == OrderStatus.READY_FOR_PICKUP
+                    && o.getLocker() != null
+                    && o.getLocker().getId().equals(lockerId)
+                    && o.getPickupCodeHash() != null
+                    && passwordEncoder.matches(pinCode, o.getPickupCodeHash())) {
+                matchedOrder = o;
+                isReturnPickup = false;
+                break;
+            }
+            if (o.getStatus() == OrderStatus.READY_FOR_RETURN_PICKUP
+                    && o.getReturnCompartment() != null
+                    && o.getReturnCompartment().getLocker() != null
+                    && o.getReturnCompartment().getLocker().getId().equals(lockerId)
+                    && o.getReturnPickupCodeHash() != null
+                    && passwordEncoder.matches(pinCode, o.getReturnPickupCodeHash())) {
+                matchedOrder = o;
+                isReturnPickup = true;
+                break;
             }
         }
 
@@ -133,7 +335,6 @@ public class KioskService {
             throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS, "Đơn hàng chưa hoàn tất thanh toán ký quỹ Escrow");
         }
 
-        // Reset rate limit counter on success
         kioskRateLimitService.resetFailedAttempts(lockerId, clientIp);
 
         Compartment compartment = isReturnPickup ? matchedOrder.getReturnCompartment() : matchedOrder.getCompartment();
@@ -141,179 +342,248 @@ public class KioskService {
             throw new AppException(ErrorCode.COMPARTMENT_NOT_FOUND);
         }
 
-        // Simulate IoT door open
-        if (!mockLockerService.openForPickup(locker, compartment) || !mockLockerService.confirmItemPickedUp(locker, compartment)) {
+        return new PickupMatch(matchedOrder, compartment, isReturnPickup);
+    }
+
+    private DepositMatch validateDepositOrder(Long lockerId, String rawOrderNumber, String clientIp) {
+        kioskRateLimitService.checkRateLimit(lockerId, clientIp);
+
+        String orderNum = rawOrderNumber.trim();
+        Order order = orderRepository.findByOrderNumber(orderNum).orElse(null);
+
+        if (order == null) {
+            kioskRateLimitService.recordFailedAttempt(lockerId, clientIp);
+            throw new AppException(ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn hàng với mã: " + orderNum);
+        }
+
+        boolean isReturnDeposit;
+        Compartment targetCompartment;
+        if (order.getStatus() == OrderStatus.AWAITING_DEPOSIT) {
+            isReturnDeposit = false;
+            if (order.getLocker() == null || !order.getLocker().getId().equals(lockerId)) {
+                kioskRateLimitService.recordFailedAttempt(lockerId, clientIp);
+                throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Đơn hàng này được chỉ định gửi tại trạm tủ khác");
+            }
+            if (requirePaymentForFulfillment && order.getPaymentStatus() != PaymentStatus.PAID) {
+                throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS, "Người mua chưa hoàn tất thanh toán ký quỹ Escrow cho đơn hàng này");
+            }
+            targetCompartment = order.getCompartment();
+        } else if (order.getStatus() == OrderStatus.AWAITING_RETURN_DEPOSIT) {
+            isReturnDeposit = true;
+            targetCompartment = order.getReturnCompartment();
+            if (targetCompartment == null || targetCompartment.getLocker() == null
+                    || !targetCompartment.getLocker().getId().equals(lockerId)) {
+                kioskRateLimitService.recordFailedAttempt(lockerId, clientIp);
+                throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Đơn trả đồ thuê này được chỉ định tại trạm tủ khác");
+            }
+        } else {
+            throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Đơn hàng không ở trạng thái chờ gửi hoặc trả đồ vào tủ");
+        }
+
+        if (targetCompartment == null) {
+            throw new AppException(ErrorCode.NO_AVAILABLE_COMPARTMENT);
+        }
+
+        kioskRateLimitService.resetFailedAttempts(lockerId, clientIp);
+        return new DepositMatch(order, targetCompartment, isReturnDeposit);
+    }
+
+    private KioskActionResponse finalizePickup(Locker locker, Order matchedOrder, Compartment compartment, boolean isReturnPickup) {
+        if (!mockLockerService.confirmItemPickedUp(locker, compartment)) {
             throw new AppException(ErrorCode.MOCK_IOT_DEVICE_ERROR);
         }
 
-        // Free compartment
         compartment.setStatus(CompartmentStatus.AVAILABLE);
         compartmentRepository.save(compartment);
 
-        KioskActionResponse response = new KioskActionResponse();
-        response.setSuccess(true);
-        response.setLockerId(locker.getId());
-        response.setLockerCode(locker.getCode());
-        response.setCompartmentId(compartment.getId());
-        response.setCompartmentCode(compartment.getCode());
-        response.setOrderNumber(matchedOrder.getOrderNumber());
-        if (matchedOrder.getProduct() != null) {
-            response.setProductTitle(matchedOrder.getProduct().getTitle());
-        }
+        String actionType = isReturnPickup ? "RETURN_PICKUP" : "BUYER_PICKUP";
+        Product product = matchedOrder.getProduct();
 
         if (!isReturnPickup) {
-            // Buyer regular pickup
             matchedOrder.setPickedUpAt(LocalDateTime.now());
             matchedOrder.setEncryptedPickupCode(null);
             matchedOrder.setPickupCodeHash(null);
 
-            Product product = matchedOrder.getProduct();
             if (matchedOrder.getOrderType() == OrderType.RENTAL) {
                 matchedOrder.setStatus(OrderStatus.RENTING);
-                int duration = matchedOrder.getRentalDurationDays() != null && matchedOrder.getRentalDurationDays() > 0 
-                        ? matchedOrder.getRentalDurationDays() 
+                int duration = matchedOrder.getRentalDurationDays() != null && matchedOrder.getRentalDurationDays() > 0
+                        ? matchedOrder.getRentalDurationDays()
                         : 1;
                 matchedOrder.setDueReturnAt(matchedOrder.getPickedUpAt().plusDays(duration));
-                product.setStatus(ProductStatus.RENTED);
+                if (product != null) product.setStatus(ProductStatus.RENTED);
             } else {
                 matchedOrder.setStatus(OrderStatus.COMPLETED);
-                product.setStatus(ProductStatus.SOLD);
+                if (product != null) product.setStatus(ProductStatus.SOLD);
                 walletService.creditOrderPayout(matchedOrder);
             }
-            productRepository.save(product);
+            if (product != null) productRepository.save(product);
             orderRepository.save(matchedOrder);
-
-            response.setActionType("BUYER_PICKUP");
-            response.setMessage(String.format("Xác thực mã PIN thành công! Ngăn tủ %s đã mở. Vui lòng lấy món đồ '%s' và đóng cửa tủ.",
-                    compartment.getCode(), product.getTitle()));
 
             notificationService.createNotification(
                     matchedOrder.getSeller(),
                     "Người mua đã nhận hàng qua Kiosk Locker",
                     String.format("Người mua đã nhập PIN và nhận hàng '%s' từ tủ %s (ngăn %s).",
-                            product.getTitle(), locker.getName(), compartment.getCode()),
+                            product != null ? product.getTitle() : matchedOrder.getOrderNumber(),
+                            locker.getName(), compartment.getCode()),
                     "ORDER_PICKED_UP",
                     "ORDER",
                     matchedOrder.getId()
             );
         } else {
-            // Seller return pickup
             matchedOrder.setStatus(OrderStatus.COMPLETED);
             matchedOrder.setReturnPickedUpAt(LocalDateTime.now());
             matchedOrder.setEncryptedReturnPickupCode(null);
             matchedOrder.setReturnPickupCodeHash(null);
 
-            Product product = matchedOrder.getProduct();
-            product.setStatus(ProductStatus.ACTIVE);
-            productRepository.save(product);
+            if (product != null) {
+                product.setStatus(ProductStatus.ACTIVE);
+                productRepository.save(product);
+            }
 
             walletService.creditOrderPayout(matchedOrder);
             walletService.refundRentalDeposit(matchedOrder);
             orderRepository.save(matchedOrder);
 
-            response.setActionType("RETURN_PICKUP");
-            response.setMessage(String.format("Nhận lại đồ thuê thành công! Ngăn tủ %s đã mở. Tiền cọc đã được tự động hoàn trả cho người thuê.",
-                    compartment.getCode()));
-
             notificationService.createNotification(
                     matchedOrder.getBuyer(),
                     "Đơn thuê hoàn tất",
-                    String.format("Người cho thuê đã nhận lại sản phẩm '%s'. Tiền đặt cọc đã được hoàn về ví của bạn.", product.getTitle()),
+                    String.format("Người cho thuê đã nhận lại sản phẩm '%s'. Tiền đặt cọc đã được hoàn về ví của bạn.",
+                            product != null ? product.getTitle() : matchedOrder.getOrderNumber()),
                     "ORDER_COMPLETED",
                     "ORDER",
                     matchedOrder.getId()
             );
         }
 
+        KioskActionResponse response = buildBaseResponse(locker, matchedOrder, compartment, actionType);
+        response.setDoorState("CLOSED");
+        response.setSensorItemDetected(false);
+        response.setMessage(isReturnPickup
+                ? String.format("Nhận lại đồ thuê thành công tại ngăn %s! Tiền cọc đã được tự động hoàn trả cho người thuê.", compartment.getCode())
+                : String.format("Xác nhận đã lấy hàng tại ngăn %s thành công! Đơn hàng đã được cập nhật và chốt phiên.", compartment.getCode()));
+
         log.info("Kiosk pickup completed at locker #{} (compartment {}) for order #{}",
-                lockerId, compartment.getCode(), matchedOrder.getId());
+                locker.getId(), compartment.getCode(), matchedOrder.getId());
         return response;
     }
 
-    @Transactional
-    public KioskActionResponse processDepositByOrderNumber(Long lockerId, KioskDepositRequest request) {
-        return processDepositByOrderNumber(lockerId, request, null);
-    }
-
-    @Transactional
-    public KioskActionResponse processDepositByOrderNumber(Long lockerId, KioskDepositRequest request, String clientIp) {
-        kioskRateLimitService.checkRateLimit(lockerId, clientIp);
-
-        Locker locker = lockerRepository.findById(lockerId)
-                .orElseThrow(() -> new AppException(ErrorCode.LOCKER_NOT_FOUND));
-
-        String orderNum = request.getOrderNumber().trim();
-        Order order = orderRepository.findByOrderNumber(orderNum)
-                .orElse(null);
-
-        if (order == null || order.getLocker() == null || !order.getLocker().getId().equals(lockerId)) {
-            kioskRateLimitService.recordFailedAttempt(lockerId, clientIp);
-            if (order == null) {
-                throw new AppException(ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn hàng với mã: " + orderNum);
-            }
-            throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Đơn hàng này được chỉ định ở trạm tủ khác");
-        }
-
-        kioskRateLimitService.resetFailedAttempts(lockerId, clientIp);
-
-        if (order.getStatus() != OrderStatus.AWAITING_DEPOSIT) {
-            throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Đơn hàng không ở trạng thái chờ nạp đồ vào tủ");
-        }
-
-        if (requirePaymentForFulfillment && order.getPaymentStatus() != PaymentStatus.PAID) {
-            throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS, "Người mua chưa hoàn tất thanh toán ký quỹ Escrow cho đơn hàng này");
-        }
-
-        Compartment compartment = order.getCompartment();
-        if (compartment == null) {
-            throw new AppException(ErrorCode.NO_AVAILABLE_COMPARTMENT);
-        }
-
-        // Simulate IoT operations
-        if (!mockLockerService.openForDeposit(locker, compartment) || !mockLockerService.confirmItemDeposited(locker, compartment)) {
+    private KioskActionResponse finalizeDeposit(Locker locker, Order order, Compartment compartment, boolean isReturnDeposit) {
+        if (!mockLockerService.confirmItemDeposited(locker, compartment)) {
             throw new AppException(ErrorCode.MOCK_IOT_DEVICE_ERROR);
         }
 
         compartment.setStatus(CompartmentStatus.OCCUPIED);
         compartmentRepository.save(compartment);
 
-        // Generate 6-digit pickup code for buyer
         int codeInt = secureRandom.nextInt(1_000_000);
-        String rawPickupCode = String.format("%06d", codeInt);
+        String rawCode = String.format("%06d", codeInt);
+        Product product = order.getProduct();
+        String productTitle = product != null ? product.getTitle() : order.getOrderNumber();
 
-        order.setPickupCodeHash(passwordEncoder.encode(rawPickupCode));
-        order.setEncryptedPickupCode(aesEncryptionService.encrypt(rawPickupCode));
-        order.setPickupDeadline(LocalDateTime.now().plusHours(48));
-        order.setDepositAt(LocalDateTime.now());
-        order.setPickupAttempts(0);
-        order.setStatus(OrderStatus.READY_FOR_PICKUP);
-        orderRepository.save(order);
+        if (!isReturnDeposit) {
+            order.setPickupCodeHash(passwordEncoder.encode(rawCode));
+            order.setEncryptedPickupCode(aesEncryptionService.encrypt(rawCode));
+            order.setPickupDeadline(LocalDateTime.now().plusHours(48));
+            order.setDepositAt(LocalDateTime.now());
+            order.setPickupAttempts(0);
+            order.setStatus(OrderStatus.READY_FOR_PICKUP);
+            orderRepository.save(order);
 
-        // Notify buyer
-        notificationService.createNotification(
-                order.getBuyer(),
-                "Hàng đã được gửi vào tủ!",
-                String.format("Người bán đã gửi hàng '%s' vào tủ %s (Ngăn %s). Mã PIN lấy đồ: %s",
-                        order.getProduct().getTitle(), locker.getName(), compartment.getCode(), rawPickupCode),
-                "ORDER_DEPOSITED",
-                "ORDER",
-                order.getId()
-        );
+            notificationService.createNotification(
+                    order.getBuyer(),
+                    "Hàng đã được gửi vào tủ!",
+                    String.format("Người bán đã gửi hàng '%s' vào tủ %s (Ngăn %s). Mã PIN lấy đồ: %s",
+                            productTitle, locker.getName(), compartment.getCode(), rawCode),
+                    "ORDER_DEPOSITED",
+                    "ORDER",
+                    order.getId()
+            );
+        } else {
+            order.setReturnPickupCodeHash(passwordEncoder.encode(rawCode));
+            order.setEncryptedReturnPickupCode(aesEncryptionService.encrypt(rawCode));
+            order.setReturnDepositAt(LocalDateTime.now());
+            order.setStatus(OrderStatus.READY_FOR_RETURN_PICKUP);
+            orderRepository.save(order);
 
-        KioskActionResponse response = new KioskActionResponse();
-        response.setSuccess(true);
-        response.setActionType("SELLER_DEPOSIT");
-        response.setLockerId(locker.getId());
-        response.setLockerCode(locker.getCode());
-        response.setCompartmentId(compartment.getId());
-        response.setCompartmentCode(compartment.getCode());
-        response.setOrderNumber(order.getOrderNumber());
-        response.setProductTitle(order.getProduct().getTitle());
-        response.setMessage(String.format("Mở ngăn tủ %s thành công! Vui lòng đặt món hàng vào trong và đóng chặt cửa tủ.", compartment.getCode()));
+            notificationService.createNotification(
+                    order.getSeller(),
+                    "Người thuê đã trả đồ vào tủ!",
+                    String.format("Người thuê đã trả '%s' vào tủ %s (Ngăn %s). Mã PIN nhận lại đồ: %s",
+                            productTitle, locker.getName(), compartment.getCode(), rawCode),
+                    "ORDER_RETURN_DEPOSITED",
+                    "ORDER",
+                    order.getId()
+            );
+        }
 
-        log.info("Kiosk deposit completed at locker #{} (compartment {}) for order #{}",
-                lockerId, compartment.getCode(), order.getId());
+        String actionType = isReturnDeposit ? "RETURN_DEPOSIT" : "SELLER_DEPOSIT";
+        KioskActionResponse response = buildBaseResponse(locker, order, compartment, actionType);
+        response.setDoorState("CLOSED");
+        response.setSensorItemDetected(true);
+        response.setMessage(isReturnDeposit
+                ? String.format("Xác nhận đã trả đồ thuê vào ngăn %s! Mã PIN nhận lại đồ đã được gửi cho chủ sản phẩm.", compartment.getCode())
+                : String.format("Xác nhận đã gửi hàng vào ngăn %s! Mã PIN nhận đồ đã được gửi tự động cho người mua.", compartment.getCode()));
+
+        log.info("Kiosk {} completed at locker #{} (compartment {}) for order #{}",
+                actionType, locker.getId(), compartment.getCode(), order.getId());
         return response;
     }
-}
 
+    private KioskActionResponse buildBaseResponse(Locker locker, Order order, Compartment compartment, String actionType) {
+        KioskActionResponse response = new KioskActionResponse();
+        response.setSuccess(true);
+        response.setActionType(actionType);
+        response.setOrderId(order.getId());
+        response.setOrderNumber(order.getOrderNumber());
+        response.setOrderStatus(order.getStatus().name());
+        response.setLockerId(locker.getId());
+        response.setLockerCode(locker.getCode());
+        response.setLockerName(locker.getName());
+        response.setCompartmentId(compartment.getId());
+        response.setCompartmentCode(compartment.getCode());
+        if (order.getProduct() != null) {
+            response.setProductTitle(order.getProduct().getTitle());
+        }
+        response.setTimestamp(Instant.now().toString());
+        return response;
+    }
+
+    private String createSession(Long lockerId, Long orderId, String actionType, Long compartmentId) {
+        String token = UUID.randomUUID().toString();
+        saveSession(token, new KioskSessionData(lockerId, orderId, actionType, compartmentId));
+        return token;
+    }
+
+    private void saveSession(String token, KioskSessionData data) {
+        String serialized = data.lockerId() + "|" + data.orderId() + "|" + data.actionType() + "|" + data.compartmentId();
+        redisResilientService.set(SESSION_KEY_PREFIX + token, serialized, SESSION_TTL);
+    }
+
+    private KioskSessionData getSessionOrThrow(Long lockerId, String token) {
+        if (token == null || token.isBlank()) {
+            throw new AppException(ErrorCode.KIOSK_SESSION_NOT_FOUND);
+        }
+        String raw = redisResilientService.get(SESSION_KEY_PREFIX + token);
+        if (raw == null || raw.isBlank()) {
+            throw new AppException(ErrorCode.KIOSK_SESSION_NOT_FOUND);
+        }
+        String[] parts = raw.split("\\|");
+        if (parts.length != 4) {
+            throw new AppException(ErrorCode.KIOSK_SESSION_NOT_FOUND);
+        }
+        Long sessionLockerId = Long.parseLong(parts[0]);
+        if (!sessionLockerId.equals(lockerId)) {
+            throw new AppException(ErrorCode.KIOSK_SESSION_NOT_FOUND, "Phiên thao tác không thuộc trạm tủ này");
+        }
+        return new KioskSessionData(
+                sessionLockerId,
+                Long.parseLong(parts[1]),
+                parts[2],
+                Long.parseLong(parts[3])
+        );
+    }
+
+    private void deleteSession(String token) {
+        redisResilientService.delete(SESSION_KEY_PREFIX + token);
+    }
+}

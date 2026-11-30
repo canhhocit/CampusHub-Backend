@@ -83,7 +83,9 @@ public enum ErrorCode {
     DISPUTE_ALREADY_RESOLVED(HttpStatus.BAD_REQUEST, "Khiếu nại này đã được giải quyết trước đó"),
     TOKEN_REVOKED(HttpStatus.UNAUTHORIZED, "Phiên đăng nhập đã kết thúc hoặc token đã bị thu hồi. Vui lòng đăng nhập lại."),
     IDEMPOTENT_OPERATION_IN_PROGRESS(HttpStatus.CONFLICT, "Giao dịch đang được xử lý, vui lòng không gửi lại yêu cầu."),
-    KIOSK_RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "Bạn đã nhập sai mã PIN quá nhiều lần. Trạm tủ tạm thời bị khóa thử lại để bảo vệ tài sản.");
+    KIOSK_RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "Bạn đã nhập sai mã PIN quá nhiều lần. Trạm tủ tạm thời bị khóa thử lại để bảo vệ tài sản."),
+    KIOSK_SESSION_NOT_FOUND(HttpStatus.BAD_REQUEST, "Phiên mở tủ không tồn tại hoặc đã hết hạn. Vui lòng xác thực lại."),
+    KIOSK_SENSOR_CHECK_FAILED(HttpStatus.BAD_REQUEST, "Trạng thái cảm biến ngăn tủ không khớp với thao tác. Vui lòng kiểm tra lại ngăn tủ.");
 
     private final HttpStatus status;
     private final String message;

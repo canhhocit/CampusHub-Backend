@@ -11,14 +11,15 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 
 /**
- * Service to protect Smart Locker Kiosk terminals from PIN brute-force and spam attacks.
+ * Protects Smart Locker Kiosk terminals from PIN brute-force and spam attacks
+ * without locking out unrelated users sharing the same physical locker station.
  */
 @Service
 public class KioskRateLimitService {
 
     private static final Logger log = LoggerFactory.getLogger(KioskRateLimitService.class);
 
-    private static final String KEY_PREFIX_LOCKER = "kiosk:ratelimit:failed:locker:";
+    private static final String KEY_PREFIX_LOCKER_CLIENT = "kiosk:ratelimit:failed:locker-client:";
     private static final String KEY_PREFIX_IP = "kiosk:ratelimit:failed:ip:";
 
     private final RedisResilientService redisService;
@@ -35,22 +36,18 @@ public class KioskRateLimitService {
         this.lockoutDurationMinutes = lockoutDurationMinutes;
     }
 
-    /**
-     * Checks if the current terminal or client IP has exceeded the allowed failed PIN attempts.
-     * Throws AppException(ErrorCode.KIOSK_RATE_LIMIT_EXCEEDED) if rate limited.
-     */
     public void checkRateLimit(Long lockerId, String clientIp) {
-        if (lockerId != null) {
-            String lockerKey = KEY_PREFIX_LOCKER + lockerId;
-            String lockerAttemptsStr = redisService.get(lockerKey);
-            if (lockerAttemptsStr != null) {
+        String lockerScopeKey = buildLockerScopeKey(lockerId, clientIp);
+        if (lockerScopeKey != null) {
+            String attemptsStr = redisService.get(lockerScopeKey);
+            if (attemptsStr != null) {
                 try {
-                    int attempts = Integer.parseInt(lockerAttemptsStr);
+                    int attempts = Integer.parseInt(attemptsStr);
                     if (attempts >= maxFailedAttempts) {
-                        log.warn("Kiosk terminal #{} is rate-limited ({} failed attempts >= max {})",
+                        log.warn("Kiosk client rate-limited on locker #{} ({} failed attempts >= max {})",
                                 lockerId, attempts, maxFailedAttempts);
                         throw new AppException(ErrorCode.KIOSK_RATE_LIMIT_EXCEEDED,
-                                String.format("Bạn đã nhập sai mã PIN quá %d lần. Trạm tủ tạm thời bị khóa thử lại trong %d phút để bảo vệ tài sản.",
+                                String.format("Bạn đã nhập sai mã PIN quá %d lần. Phiên thử tại trạm tủ tạm khóa trong %d phút để bảo vệ tài sản.",
                                         maxFailedAttempts, lockoutDurationMinutes));
                     }
                 } catch (NumberFormatException ignored) {}
@@ -75,14 +72,12 @@ public class KioskRateLimitService {
         }
     }
 
-    /**
-     * Records a failed PIN attempt, incrementing counter with the configured lockout TTL.
-     */
     public void recordFailedAttempt(Long lockerId, String clientIp) {
         Duration ttl = Duration.ofMinutes(lockoutDurationMinutes);
-        if (lockerId != null) {
-            long attempts = redisService.increment(KEY_PREFIX_LOCKER + lockerId, ttl);
-            log.warn("Recorded failed PIN attempt #{} for locker terminal #{}", attempts, lockerId);
+        String lockerScopeKey = buildLockerScopeKey(lockerId, clientIp);
+        if (lockerScopeKey != null) {
+            long attempts = redisService.increment(lockerScopeKey, ttl);
+            log.warn("Recorded failed PIN attempt #{} for locker scope {}", attempts, lockerScopeKey);
         }
         if (clientIp != null && !clientIp.isBlank()) {
             long ipAttempts = redisService.increment(KEY_PREFIX_IP + clientIp.trim(), ttl);
@@ -90,16 +85,20 @@ public class KioskRateLimitService {
         }
     }
 
-    /**
-     * Resets the failed attempts counter upon a successful PIN entry.
-     */
     public void resetFailedAttempts(Long lockerId, String clientIp) {
-        if (lockerId != null) {
-            redisService.delete(KEY_PREFIX_LOCKER + lockerId);
+        String lockerScopeKey = buildLockerScopeKey(lockerId, clientIp);
+        if (lockerScopeKey != null) {
+            redisService.delete(lockerScopeKey);
         }
         if (clientIp != null && !clientIp.isBlank()) {
             redisService.delete(KEY_PREFIX_IP + clientIp.trim());
         }
+    }
+
+    private String buildLockerScopeKey(Long lockerId, String clientIp) {
+        if (lockerId == null) return null;
+        String normalizedIp = (clientIp != null && !clientIp.isBlank()) ? clientIp.trim() : "local";
+        return KEY_PREFIX_LOCKER_CLIENT + lockerId + ":" + normalizedIp;
     }
 
     public int getMaxFailedAttempts() {
@@ -110,4 +109,3 @@ public class KioskRateLimitService {
         return lockoutDurationMinutes;
     }
 }
-
