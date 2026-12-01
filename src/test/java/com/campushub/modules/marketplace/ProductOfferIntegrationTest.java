@@ -11,6 +11,8 @@ import com.campushub.modules.marketplace.entity.ProductStatus;
 import com.campushub.modules.marketplace.repository.CategoryRepository;
 import com.campushub.modules.marketplace.repository.ProductOfferRepository;
 import com.campushub.modules.marketplace.repository.ProductRepository;
+import com.campushub.modules.notification.entity.Notification;
+import com.campushub.modules.notification.repository.NotificationRepository;
 import com.campushub.modules.order.repository.OrderRepository;
 import com.campushub.modules.user.entity.User;
 import com.campushub.modules.user.repository.UserRepository;
@@ -25,6 +27,8 @@ import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequ
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.test.web.servlet.MockMvc;
+import org.junit.jupiter.api.AfterEach;
+import org.springframework.data.domain.PageRequest;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -47,17 +51,18 @@ class ProductOfferIntegrationTest {
     @Autowired ProductRepository productRepository;
     @Autowired ProductOfferRepository offerRepository;
     @Autowired OrderRepository orderRepository;
+    @Autowired NotificationRepository notificationRepository;
 
     private User buyer;
     private User seller;
     private Product product;
+    private Category category;
 
     @BeforeEach
     void setUp() {
-        offerRepository.deleteAll();
         buyer = user("offer-buyer");
         seller = user("offer-seller");
-        Category category = new Category();
+        category = new Category();
         category.setName("Offer category " + UUID.randomUUID());
         category.setSlug("offer-" + UUID.randomUUID());
         category.setActive(true);
@@ -70,6 +75,30 @@ class ProductOfferIntegrationTest {
         product.setListingType(ListingType.SALE);
         product.setStatus(ProductStatus.ACTIVE);
         product = productRepository.save(product);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        var offers = offerRepository.findAllByProductId(product.getId());
+        offerRepository.deleteAll(offers);
+        for (ProductOffer offer : offers) {
+            if (offer.getAcceptedOrder() != null) {
+                orderRepository.delete(offer.getAcceptedOrder());
+            }
+        }
+        deleteNotifications(buyer);
+        deleteNotifications(seller);
+        productRepository.delete(product);
+        categoryRepository.delete(category);
+        userRepository.delete(buyer);
+        userRepository.delete(seller);
+    }
+
+    private void deleteNotifications(User user) {
+        var notifications = notificationRepository
+                .findByUserIdOrderByCreatedAtDesc(user.getId(), PageRequest.of(0, 100))
+                .getContent();
+        notificationRepository.deleteAll(notifications);
     }
 
     @Test

@@ -169,10 +169,13 @@ public class MarketplaceIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("HIDDEN"));
 
-        // Public listing should NOT show it anymore
-        mockMvc.perform(get("/api/v1/products"))
+        // Public listing should not include this hidden product, regardless of other fixtures.
+        MvcResult publicListing = mockMvc.perform(get("/api/v1/products"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content").isEmpty());
+                .andReturn();
+        for (var listedProduct : objectMapper.readTree(publicListing.getResponse().getContentAsString()).path("content")) {
+            assertNotEquals(productId.longValue(), listedProduct.path("id").asLong());
+        }
                 
         // Owner should still be able to see their own HIDDEN product
         mockMvc.perform(get("/api/v1/products/" + productId))

@@ -5,6 +5,7 @@ import com.campushub.modules.marketplace.entity.ProductOfferStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -22,6 +23,9 @@ public interface ProductOfferRepository extends JpaRepository<ProductOffer, Long
 
     @Query("SELECT o FROM ProductOffer o WHERE o.seller.id = :userId")
     Page<ProductOffer> findBySellerId(@Param("userId") Long userId, Pageable pageable);
+
+    @EntityGraph(attributePaths = "acceptedOrder")
+    java.util.List<ProductOffer> findAllByProductId(Long productId);
 
     @Query("SELECT COUNT(o) > 0 FROM ProductOffer o WHERE o.product.id = :productId " +
             "AND o.buyer.id = :buyerId AND o.status IN :active")
