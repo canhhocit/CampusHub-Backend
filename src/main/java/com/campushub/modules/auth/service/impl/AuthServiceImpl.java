@@ -47,6 +47,7 @@ public class AuthServiceImpl implements AuthService {
     private final CacheManager cacheManager;
     private final com.campushub.modules.audit.service.AuditService auditService;
     private final com.campushub.common.security.TokenBlacklistService tokenBlacklistService;
+    private final com.campushub.modules.auth.service.GoogleTokenVerifier googleTokenVerifier;
 
     @Value("${app.jwt.refresh-expiration}")
     private long refreshExpirationMs;
@@ -65,7 +66,8 @@ public class AuthServiceImpl implements AuthService {
                            EmailService emailService,
                            CacheManager cacheManager,
                            com.campushub.modules.audit.service.AuditService auditService,
-                           com.campushub.common.security.TokenBlacklistService tokenBlacklistService) {
+                           com.campushub.common.security.TokenBlacklistService tokenBlacklistService,
+                           com.campushub.modules.auth.service.GoogleTokenVerifier googleTokenVerifier) {
         this.userRepository = userRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.verificationTokenRepository = verificationTokenRepository;
@@ -75,6 +77,7 @@ public class AuthServiceImpl implements AuthService {
         this.cacheManager = cacheManager;
         this.auditService = auditService;
         this.tokenBlacklistService = tokenBlacklistService;
+        this.googleTokenVerifier = googleTokenVerifier;
     }
 
     private void checkRateLimit(String cacheName, String key, int maxRequests) {
@@ -208,6 +211,90 @@ public class AuthServiceImpl implements AuthService {
         setRefreshTokenCookie(user, httpResponse);
 
         return new TokenResponse(accessToken);
+    }
+
+    @Override
+    @Transactional
+    public TokenResponse loginWithGoogle(GoogleLoginRequest request, HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
+        checkRateLimit("rateLimitLogin", getClientIp(httpRequest), 10);
+
+        String auditTarget = "google_oauth";
+        try {
+            com.campushub.modules.auth.service.GoogleTokenVerifier.GoogleUserInfo googleUser =
+                    googleTokenVerifier.verify(request.getIdToken());
+            if (!googleUser.emailVerified()) {
+                throw new AppException(ErrorCode.INVALID_GOOGLE_TOKEN);
+            }
+            auditTarget = googleUser.email();
+
+            User user = userRepository.findByGoogleSub(googleUser.sub())
+                    .orElseGet(() -> userRepository.findByEmail(googleUser.email()).orElse(null));
+
+            if (user != null) {
+                user = userRepository.findByIdWithLock(user.getId())
+                        .orElseThrow(() -> new AppException(ErrorCode.INVALID_GOOGLE_TOKEN));
+                if (user.getStatus() == UserStatus.LOCKED) {
+                    throw new AppException(ErrorCode.USER_LOCKED);
+                }
+                // Email ownership alone must not link or activate an existing account.
+                if (!googleUser.sub().equals(user.getGoogleSub())) {
+                    throw new AppException(ErrorCode.GOOGLE_ACCOUNT_LINK_REQUIRED);
+                }
+                if (user.getStatus() == UserStatus.PENDING) {
+                    throw new AppException(ErrorCode.USER_PENDING);
+                }
+            } else {
+                user = new User();
+                user.setUsername(generateUniqueUsernameFromEmail(googleUser.email()));
+                user.setEmail(googleUser.email());
+                user.setPasswordHash(passwordEncoder.encode("GOOGLE_OAUTH_" + UUID.randomUUID() + "_" + UUID.randomUUID()));
+                String displayName = (googleUser.fullName() != null && !googleUser.fullName().isBlank())
+                        ? googleUser.fullName()
+                        : googleUser.email().substring(0, googleUser.email().indexOf('@'));
+                user.setFullName(displayName.length() > 100 ? displayName.substring(0, 100) : displayName);
+                user.setRole(Role.USER);
+                user.setStatus(UserStatus.ACTIVE);
+                user.setGoogleSub(googleUser.sub());
+                user.setAuthProvider("GOOGLE");
+                user = userRepository.save(user);
+            }
+
+            String accessToken = jwtProvider.generateAccessTokenFromUsernameAndIdAndRole(
+                    user.getUsername(), user.getId(), user.getRole().toAuthority());
+            setRefreshTokenCookie(user, httpResponse);
+
+            auditService.logWithUsername(
+                    com.campushub.modules.audit.entity.AuditAction.USER_LOGIN,
+                    user.getUsername(), true, null);
+            return new TokenResponse(accessToken);
+        } catch (AppException ex) {
+            auditService.logWithUsername(
+                    com.campushub.modules.audit.entity.AuditAction.USER_LOGIN,
+                    auditTarget, false, ex.getErrorCode().name());
+            throw ex;
+        }
+    }
+
+    private String generateUniqueUsernameFromEmail(String email) {
+        String prefix = email.contains("@") ? email.substring(0, email.indexOf('@')) : email;
+        String cleaned = prefix.toLowerCase().replaceAll("[^a-z0-9_]", "_").replaceAll("_+", "_");
+        cleaned = cleaned.replaceAll("^_+|_+$", "");
+        if (cleaned.length() < 3) {
+            cleaned = "sv_" + cleaned;
+        }
+        if (cleaned.length() > 36) {
+            cleaned = cleaned.substring(0, 36);
+        }
+        String candidate = cleaned;
+        int suffix = 1;
+        while (userRepository.existsByUsername(candidate)) {
+            candidate = cleaned + "_" + suffix++;
+            if (suffix > 50) {
+                candidate = cleaned + "_" + UUID.randomUUID().toString().substring(0, 6);
+                break;
+            }
+        }
+        return candidate;
     }
 
     private void setRefreshTokenCookie(User user, HttpServletResponse response) {

@@ -697,8 +697,8 @@ public class OrderService {
             walletService.creditOrderPayout(order);
             notificationService.createNotification(
                     order.getSeller(),
-                    "Đơn hàng hoàn tất - Tiền đã vào ví!",
-                    String.format("Người mua đã nhận món hàng '%s' (Đơn %s). Tiền bán hàng đã được cộng vào ví của bạn.",
+                    "Đơn hàng hoàn tất",
+                    String.format("Người mua đã nhận món hàng '%s' (Đơn %s). Xem trạng thái quyết toán trong ví; khoản tiền đang khiếu nại sẽ chờ xử lý.",
                             product.getTitle(), order.getOrderNumber()),
                     "ORDER_COMPLETED",
                     "ORDER",
@@ -889,11 +889,11 @@ public class OrderService {
         walletService.creditOrderPayout(order);
         walletService.refundRentalDeposit(order);
 
-        // Notify buyer that deposit refund/settlement is completed
+        // Fulfillment may complete while a dispute still holds settlement.
         String subject = "CampusHub - Hoàn tất trả đồ thuê: Đơn " + order.getOrderNumber();
         String text = String.format(
                 "Xin chào %s,\n\nChủ đồ đã nhận lại sản phẩm '%s'. Đơn thuê của bạn đã hoàn tất.\n" +
-                "Tiền cọc (nếu có: %s VNĐ) đã được hoàn trả.\n\nCảm ơn bạn đã sử dụng CampusHub!",
+                "Tiền cọc (nếu có: %s VNĐ) được xử lý theo trạng thái khiếu nại. Vui lòng kiểm tra lịch sử ví.\n\nCảm ơn bạn đã sử dụng CampusHub!",
                 order.getBuyer().getFullName(),
                 product.getTitle(),
                 order.getDepositAmount() != null ? order.getDepositAmount().toString() : "0"
@@ -903,7 +903,7 @@ public class OrderService {
         notificationService.createNotification(
                 order.getBuyer(),
                 "Hoàn tất trả đồ thuê",
-                String.format("Chủ đồ đã nhận lại sản phẩm '%s'. Đơn hàng %s đã hoàn tất và tiền cọc đã được hoàn về ví.",
+                String.format("Chủ đồ đã nhận lại sản phẩm '%s'. Đơn hàng %s đã hoàn tất. Xem trạng thái hoàn cọc trong ví; khoản tiền đang khiếu nại sẽ chờ xử lý.",
                         product.getTitle(), order.getOrderNumber()),
                 "ORDER_COMPLETED",
                 "ORDER",

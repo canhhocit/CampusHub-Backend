@@ -36,3 +36,45 @@ jobs:
           name: surefire-reports
           path: target/surefire-reports
           retention-days: 7
+
+  postgres-integration:
+    name: PostgreSQL Migration & Schema Validation
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_DB: campushub_test
+          POSTGRES_USER: campushub_test
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U campushub_test -d campushub_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CAMPUSHUB_TEST_DB_URL: jdbc:postgresql://localhost:5432/campushub_test
+      CAMPUSHUB_TEST_DB_USER: campushub_test
+      CAMPUSHUB_TEST_DB_PASSWORD: disposable_ci_password
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+      - name: Verify migrations and PostgreSQL repositories
+        run: mvn -B -Ppostgres-integration verify
+      - name: Upload PostgreSQL Test Reports on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-test-reports
+          path: |
+            target/surefire-reports
+            target/failsafe-reports
+          retention-days: 7

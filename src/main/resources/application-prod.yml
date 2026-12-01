@@ -12,6 +12,8 @@ springdoc:
     enabled: false
 
 app:
+  ocr:
+    api-key: ${OCR_API_KEY}
   jwt:
     cookie-secure: true
     secret: ${JWT_SECRET}

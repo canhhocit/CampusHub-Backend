@@ -1,5 +1,6 @@
 package com.campushub.modules.dispute.service;
 
+import com.campushub.common.enums.Role;
 import com.campushub.common.exception.AppException;
 import com.campushub.common.exception.ErrorCode;
 import com.campushub.modules.dispute.dto.DisputeCreateRequest;
@@ -11,6 +12,7 @@ import com.campushub.modules.dispute.repository.OrderDisputeRepository;
 import com.campushub.modules.notification.service.NotificationService;
 import com.campushub.modules.order.entity.Order;
 import com.campushub.modules.order.entity.OrderStatus;
+import com.campushub.modules.order.entity.PaymentStatus;
 import com.campushub.modules.order.repository.OrderRepository;
 import com.campushub.modules.user.entity.User;
 import com.campushub.modules.user.repository.UserRepository;
@@ -63,7 +65,7 @@ public class DisputeService {
 
     @Transactional
     public DisputeResponse createDispute(Long orderId, DisputeCreateRequest request, String buyerUsername) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findByIdWithLock(orderId)
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
 
         if (!order.getBuyer().getUsername().equals(buyerUsername)) {
@@ -90,9 +92,8 @@ public class DisputeService {
 
         // Auto-isolate compartment if EMPTY_COMPARTMENT
         if (request.getReason() == com.campushub.modules.dispute.enums.DisputeReason.EMPTY_COMPARTMENT) {
-            Compartment compToIsolate = order.getReturnCompartment() != null ? order.getReturnCompartment() : order.getCompartment();
-            if (compToIsolate != null) {
-                Compartment comp = compartmentRepository.findByIdWithLock(compToIsolate.getId()).orElse(compToIsolate);
+            Compartment comp = lockOwnedCompartment(order);
+            if (comp != null) {
                 comp.setStatus(CompartmentStatus.ERROR);
                 compartmentRepository.save(comp);
                 log.warn("Auto-isolated compartment #{} ({}) due to EMPTY_COMPARTMENT dispute #{} on order #{}",
@@ -150,7 +151,15 @@ public class DisputeService {
     public DisputeResponse resolveDispute(Long disputeId, DisputeResolveRequest request, String adminUsername) {
         User admin = userRepository.findByUsername(adminUsername)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+        if (admin.getRole() != Role.ADMIN) {
+            throw new AppException(ErrorCode.UNAUTHORIZED_ACTION);
+        }
 
+        // Do not load the dispute entity before waiting on the order lock: its status could go stale.
+        Long orderId = disputeRepository.findOrderIdById(disputeId)
+                .orElseThrow(() -> new AppException(ErrorCode.DISPUTE_NOT_FOUND));
+        Order order = orderRepository.findByIdWithLock(orderId)
+                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
         OrderDispute dispute = disputeRepository.findById(disputeId)
                 .orElseThrow(() -> new AppException(ErrorCode.DISPUTE_NOT_FOUND));
 
@@ -158,8 +167,17 @@ public class DisputeService {
             throw new AppException(ErrorCode.DISPUTE_ALREADY_RESOLVED);
         }
 
-        Order order = dispute.getOrder();
         DisputeStatus resolution = request.getResolution();
+        if (resolution != DisputeStatus.RESOLVED_REFUND_BUYER
+                && resolution != DisputeStatus.RESOLVED_PAYOUT_SELLER) {
+            throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED, "A final buyer-refund or seller-favor resolution is required");
+        }
+        if (resolution == DisputeStatus.RESOLVED_REFUND_BUYER && order.getPaymentStatus() != PaymentStatus.PAID) {
+            throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS);
+        }
+        boolean historicalOrder = order.getStatus() == OrderStatus.COMPLETED;
+        Compartment ownedCompartment = Boolean.TRUE.equals(request.getReleaseCompartment())
+                ? lockOwnedCompartment(order) : null;
         dispute.setStatus(resolution);
         dispute.setAdminNote(request.getAdminNote() != null ? request.getAdminNote().trim() : null);
         dispute.setResolvedBy(admin);
@@ -182,10 +200,16 @@ public class DisputeService {
             }
             orderRepository.save(order);
 
-            Product disputedProduct = order.getProduct();
-            if (disputedProduct != null && (disputedProduct.getStatus() == ProductStatus.RENTED || disputedProduct.getStatus() == ProductStatus.SOLD)) {
-                disputedProduct.setStatus(ProductStatus.HIDDEN);
-                productRepository.save(disputedProduct);
+            if (!historicalOrder && order.getProduct() != null) {
+                Product disputedProduct = productRepository.findByIdWithLock(order.getProduct().getId())
+                        .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND));
+                boolean reservedElsewhere = orderRepository.hasProductReservation(disputedProduct.getId(), List.of(
+                        OrderStatus.PENDING_SELLER, OrderStatus.AWAITING_DEPOSIT, OrderStatus.READY_FOR_PICKUP,
+                        OrderStatus.RENTING, OrderStatus.AWAITING_RETURN_DEPOSIT, OrderStatus.READY_FOR_RETURN_PICKUP));
+                if (!reservedElsewhere && (disputedProduct.getStatus() == ProductStatus.RENTED || disputedProduct.getStatus() == ProductStatus.SOLD)) {
+                    disputedProduct.setStatus(ProductStatus.HIDDEN);
+                    productRepository.save(disputedProduct);
+                }
             }
 
             notificationService.createNotification(
@@ -206,6 +230,12 @@ public class DisputeService {
                     order.getId()
             );
         } else if (resolution == DisputeStatus.RESOLVED_PAYOUT_SELLER) {
+            // Flush the closed dispute before checking the wallet hold; unfinished orders remain unpaid.
+            disputeRepository.saveAndFlush(dispute);
+            if (order.getStatus() == OrderStatus.COMPLETED) {
+                walletService.creditOrderPayout(order);
+                walletService.refundRentalDeposit(order);
+            }
             notificationService.createNotification(
                     order.getBuyer(),
                     "Kết quả giải quyết khiếu nại",
@@ -225,16 +255,12 @@ public class DisputeService {
             );
         }
 
-        if (Boolean.TRUE.equals(request.getReleaseCompartment())) {
-            Compartment compToRelease = order.getReturnCompartment() != null ? order.getReturnCompartment() : order.getCompartment();
-            if (compToRelease != null) {
-                Compartment comp = compartmentRepository.findByIdWithLock(compToRelease.getId()).orElse(compToRelease);
-                if (comp.getStatus() == CompartmentStatus.ERROR || comp.getStatus() == CompartmentStatus.OUT_OF_SERVICE) {
-                    comp.setStatus(CompartmentStatus.AVAILABLE);
-                    compartmentRepository.save(comp);
-                    log.info("Admin released isolated compartment #{} ({}) back to AVAILABLE after resolving dispute #{}",
-                            comp.getId(), comp.getCode(), dispute.getId());
-                }
+        if (ownedCompartment != null && currentCompartment(order) == null) {
+            if (ownedCompartment.getStatus() == CompartmentStatus.ERROR || ownedCompartment.getStatus() == CompartmentStatus.OUT_OF_SERVICE) {
+                ownedCompartment.setStatus(CompartmentStatus.AVAILABLE);
+                compartmentRepository.save(ownedCompartment);
+                log.info("Admin released isolated compartment #{} ({}) back to AVAILABLE after resolving dispute #{}",
+                        ownedCompartment.getId(), ownedCompartment.getCode(), dispute.getId());
             }
         }
 
@@ -242,6 +268,34 @@ public class DisputeService {
         log.info("Admin {} resolved dispute #{} with status {}", adminUsername, dispute.getId(), resolution);
 
         return mapToResponse(dispute);
+    }
+
+    private Compartment currentCompartment(Order order) {
+        return switch (order.getStatus()) {
+            case AWAITING_DEPOSIT, READY_FOR_PICKUP -> order.getCompartment();
+            case AWAITING_RETURN_DEPOSIT, READY_FOR_RETURN_PICKUP -> order.getReturnCompartment();
+            case EXPIRED -> order.getClearedAt() == null ? order.getCompartment() : null;
+            default -> null;
+        };
+    }
+
+    private Compartment lockOwnedCompartment(Order order) {
+        Compartment assigned = currentCompartment(order);
+        if (assigned == null) {
+            return null;
+        }
+        Compartment compartment = compartmentRepository.findByIdWithLock(assigned.getId()).orElse(null);
+        if (compartment == null || compartment.getLocker() == null) {
+            return null;
+        }
+        // Historical associations are not ownership. Include return assignments and uncleared expiry.
+        boolean shared = orderRepository.findByLockerIdAndStatusIn(compartment.getLocker().getId(), List.of(
+                        OrderStatus.AWAITING_DEPOSIT, OrderStatus.READY_FOR_PICKUP,
+                        OrderStatus.AWAITING_RETURN_DEPOSIT, OrderStatus.READY_FOR_RETURN_PICKUP, OrderStatus.EXPIRED))
+                .stream().anyMatch(other -> !other.getId().equals(order.getId())
+                        && currentCompartment(other) != null
+                        && currentCompartment(other).getId().equals(compartment.getId()));
+        return shared ? null : compartment;
     }
 
     private DisputeResponse mapToResponse(OrderDispute d) {

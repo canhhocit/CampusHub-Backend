@@ -2,6 +2,8 @@ package com.campushub.modules.order;
 
 import com.campushub.common.enums.Role;
 import com.campushub.common.enums.UserStatus;
+import com.campushub.common.exception.AppException;
+import com.campushub.common.exception.ErrorCode;
 import com.campushub.modules.dispute.dto.DisputeCreateRequest;
 import com.campushub.modules.dispute.dto.DisputeResolveRequest;
 import com.campushub.modules.dispute.dto.DisputeResponse;
@@ -9,6 +11,7 @@ import com.campushub.modules.dispute.entity.OrderDispute;
 import com.campushub.modules.dispute.enums.DisputeReason;
 import com.campushub.modules.dispute.enums.DisputeStatus;
 import com.campushub.modules.dispute.repository.OrderDisputeRepository;
+import com.campushub.modules.dispute.service.DisputeService;
 import com.campushub.modules.locker.entity.Compartment;
 import com.campushub.modules.locker.entity.CompartmentStatus;
 import com.campushub.modules.locker.entity.Locker;
@@ -22,6 +25,7 @@ import com.campushub.modules.marketplace.repository.CategoryRepository;
 import com.campushub.modules.marketplace.repository.ProductRepository;
 import com.campushub.modules.order.entity.Order;
 import com.campushub.modules.order.entity.OrderStatus;
+import com.campushub.modules.order.entity.PaymentStatus;
 import com.campushub.modules.order.repository.OrderRepository;
 import com.campushub.modules.user.entity.User;
 import com.campushub.modules.user.repository.UserRepository;
@@ -78,6 +82,9 @@ public class DisputeIsolationIntegrationTest {
 
     @Autowired
     private OrderDisputeRepository disputeRepository;
+
+    @Autowired
+    private DisputeService disputeService;
 
     private User seller;
     private User buyer;
@@ -172,8 +179,154 @@ public class DisputeIsolationIntegrationTest {
         order.setLocker(locker);
         order.setCompartment(compartment);
         order.setPriceSnapshot(product.getPrice());
+        order.setPaymentStatus(PaymentStatus.PAID);
         order.setStatus(orderStatus);
         return orderRepository.save(order);
+    }
+
+    private DisputeResponse createEmptyDispute(Order order) {
+        DisputeCreateRequest request = new DisputeCreateRequest();
+        request.setReason(DisputeReason.EMPTY_COMPARTMENT);
+        request.setDescription("Empty compartment regression");
+        return disputeService.createDispute(order.getId(), request, buyer.getUsername());
+    }
+
+    private DisputeResolveRequest resolution(DisputeStatus status) {
+        DisputeResolveRequest request = new DisputeResolveRequest();
+        request.setResolution(status);
+        request.setReleaseCompartment(true);
+        return request;
+    }
+
+    @Test
+    void historicalDisputeCannotIsolateCompartmentReusedByNewOrder() {
+        Order historical = createTestOrder(OrderStatus.COMPLETED);
+        createTestOrder(OrderStatus.READY_FOR_PICKUP);
+        compartment.setStatus(CompartmentStatus.OCCUPIED);
+        compartmentRepository.save(compartment);
+
+        createEmptyDispute(historical);
+        assertEquals(CompartmentStatus.OCCUPIED, compartmentRepository.findById(compartment.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void rentingOrderCannotIsolateItsFormerPickupCompartment() {
+        Order renting = createTestOrder(OrderStatus.RENTING);
+        createTestOrder(OrderStatus.AWAITING_DEPOSIT);
+        compartment.setStatus(CompartmentStatus.RESERVED);
+        compartmentRepository.save(compartment);
+
+        createEmptyDispute(renting);
+        assertEquals(CompartmentStatus.RESERVED, compartment.getStatus());
+    }
+
+    @Test
+    void returnDisputeIsolatesOnlyCurrentReturnCompartment() {
+        Order returning = createTestOrder(OrderStatus.READY_FOR_RETURN_PICKUP);
+        Compartment returnCompartment = new Compartment();
+        returnCompartment.setLocker(locker);
+        returnCompartment.setCode("RETURN");
+        returnCompartment.setStatus(CompartmentStatus.OCCUPIED);
+        returnCompartment = compartmentRepository.save(returnCompartment);
+        returning.setReturnCompartment(returnCompartment);
+        orderRepository.save(returning);
+        compartment.setStatus(CompartmentStatus.RESERVED);
+        compartmentRepository.save(compartment);
+        createTestOrder(OrderStatus.AWAITING_DEPOSIT);
+
+        createEmptyDispute(returning);
+        assertEquals(CompartmentStatus.ERROR, returnCompartment.getStatus());
+        assertEquals(CompartmentStatus.RESERVED, compartment.getStatus());
+    }
+
+    @Test
+    void historicalResolutionCannotReleaseNewOrdersIsolatedCompartment() {
+        Order historical = createTestOrder(OrderStatus.COMPLETED);
+        Long disputeId = createEmptyDispute(historical).getId();
+        createTestOrder(OrderStatus.READY_FOR_PICKUP);
+        compartment.setStatus(CompartmentStatus.ERROR);
+        compartmentRepository.save(compartment);
+
+        disputeService.resolveDispute(disputeId, resolution(DisputeStatus.RESOLVED_REFUND_BUYER), admin.getUsername());
+        assertEquals(CompartmentStatus.ERROR, compartment.getStatus());
+    }
+
+    @Test
+    void historicalRefundDoesNotHideProductUsedByAnotherOrder() {
+        Order historical = createTestOrder(OrderStatus.COMPLETED);
+        Long disputeId = createEmptyDispute(historical).getId();
+        createTestOrder(OrderStatus.RENTING);
+        product.setStatus(ProductStatus.RENTED);
+        productRepository.saveAndFlush(product);
+
+        disputeService.resolveDispute(disputeId, resolution(DisputeStatus.RESOLVED_REFUND_BUYER), admin.getUsername());
+        assertEquals(ProductStatus.RENTED, product.getStatus());
+        assertEquals(PaymentStatus.REFUNDED, historical.getPaymentStatus());
+    }
+
+    @Test
+    void unpaidOrderCannotBeResolvedAsRefunded() {
+        Order unpaid = createTestOrder(OrderStatus.AWAITING_DEPOSIT);
+        unpaid.setPaymentStatus(PaymentStatus.UNPAID);
+        orderRepository.saveAndFlush(unpaid);
+        Long disputeId = createEmptyDispute(unpaid).getId();
+
+        AppException error = assertThrows(AppException.class, () ->
+                disputeService.resolveDispute(disputeId, resolution(DisputeStatus.RESOLVED_REFUND_BUYER), admin.getUsername()));
+        assertEquals(ErrorCode.INVALID_PAYMENT_STATUS, error.getErrorCode());
+        assertEquals(DisputeStatus.OPEN, disputeRepository.findById(disputeId).orElseThrow().getStatus());
+        assertNull(unpaid.getRefundedAt());
+    }
+
+    @Test
+    void sellerResolutionCannotMakeStillAssignedCompartmentAvailable() {
+        Order active = createTestOrder(OrderStatus.READY_FOR_PICKUP);
+        Long disputeId = createEmptyDispute(active).getId();
+
+        disputeService.resolveDispute(disputeId, resolution(DisputeStatus.RESOLVED_PAYOUT_SELLER), admin.getUsername());
+        assertEquals(OrderStatus.READY_FOR_PICKUP, active.getStatus());
+        assertEquals(CompartmentStatus.ERROR, compartment.getStatus());
+    }
+
+    @Test
+    void refundCannotReleaseCompartmentSharedWithAnotherReturnAssignment() {
+        Order active = createTestOrder(OrderStatus.READY_FOR_PICKUP);
+        Long disputeId = createEmptyDispute(active).getId();
+        Order other = createTestOrder(OrderStatus.AWAITING_RETURN_DEPOSIT);
+        other.setReturnCompartment(compartment);
+        orderRepository.save(other);
+
+        disputeService.resolveDispute(disputeId, resolution(DisputeStatus.RESOLVED_REFUND_BUYER), admin.getUsername());
+        assertEquals(CompartmentStatus.ERROR, compartment.getStatus());
+    }
+
+    @Test
+    void isolationCannotAffectCompartmentReservedByUnclearedExpiredOrder() {
+        Order active = createTestOrder(OrderStatus.READY_FOR_PICKUP);
+        createTestOrder(OrderStatus.EXPIRED);
+        compartment.setStatus(CompartmentStatus.OCCUPIED);
+        compartmentRepository.save(compartment);
+
+        createEmptyDispute(active);
+        assertEquals(CompartmentStatus.OCCUPIED, compartment.getStatus());
+    }
+
+    @Test
+    void serviceRejectsNonAdminResolution() {
+        Long disputeId = createEmptyDispute(createTestOrder(OrderStatus.COMPLETED)).getId();
+        AppException error = assertThrows(AppException.class, () -> disputeService.resolveDispute(disputeId,
+                resolution(DisputeStatus.RESOLVED_REFUND_BUYER), buyer.getUsername()));
+        assertEquals(ErrorCode.UNAUTHORIZED_ACTION, error.getErrorCode());
+        assertEquals(DisputeStatus.OPEN, disputeRepository.findById(disputeId).orElseThrow().getStatus());
+    }
+
+    @Test
+    void serviceRejectsNonFinalResolution() {
+        Long disputeId = createEmptyDispute(createTestOrder(OrderStatus.COMPLETED)).getId();
+        AppException error = assertThrows(AppException.class, () -> disputeService.resolveDispute(disputeId,
+                resolution(DisputeStatus.OPEN), admin.getUsername()));
+        assertEquals(ErrorCode.DISPUTE_NOT_ALLOWED, error.getErrorCode());
+        assertEquals(DisputeStatus.OPEN, disputeRepository.findById(disputeId).orElseThrow().getStatus());
     }
 
     @Test

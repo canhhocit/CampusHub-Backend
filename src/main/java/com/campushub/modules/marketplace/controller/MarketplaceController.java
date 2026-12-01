@@ -18,6 +18,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1")
+@org.springframework.validation.annotation.Validated
 @Tag(name = "Marketplace", description = "Product and category management APIs")
 public class MarketplaceController {
 
@@ -95,6 +96,18 @@ public class MarketplaceController {
                 ? authentication.getName() 
                 : null;
         return ResponseEntity.ok(marketplaceService.getPublicProduct(id, username));
+    }
+
+    @GetMapping("/products/{id}/related")
+    @Operation(summary = "Get related public products")
+    public ResponseEntity<List<ProductResponse>> getRelatedProducts(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "6") int size) {
+        if (size < 1 || size > 12) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "size must be between 1 and 12");
+        }
+        return ResponseEntity.ok(marketplaceService.getRelatedPublicProducts(id, size));
     }
 
     @GetMapping("/products/me")

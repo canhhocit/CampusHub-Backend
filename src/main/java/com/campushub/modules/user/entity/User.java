@@ -50,6 +50,18 @@ public class User extends BaseEntity {
     @Column(name = "identity_reviewed_at")
     private java.time.LocalDateTime identityReviewedAt;
 
+    @Column(name = "google_sub", unique = true, length = 255)
+    private String googleSub;
+
+    @Column(name = "auth_provider", length = 30)
+    private String authProvider = "LOCAL";
+
+    public String getGoogleSub() { return googleSub; }
+    public void setGoogleSub(String googleSub) { this.googleSub = googleSub; }
+
+    public String getAuthProvider() { return authProvider != null ? authProvider : "LOCAL"; }
+    public void setAuthProvider(String authProvider) { this.authProvider = authProvider; }
+
     public java.time.LocalDateTime getIdentityReviewedAt() { return identityReviewedAt; }
     public void setIdentityReviewedAt(java.time.LocalDateTime value) { identityReviewedAt = value; }
     public String getIdentityReviewStatus() {

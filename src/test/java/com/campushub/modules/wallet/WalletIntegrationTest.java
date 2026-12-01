@@ -2,6 +2,14 @@ package com.campushub.modules.wallet;
 
 import com.campushub.common.enums.Role;
 import com.campushub.common.enums.UserStatus;
+import com.campushub.common.exception.AppException;
+import com.campushub.common.exception.ErrorCode;
+import com.campushub.modules.dispute.dto.DisputeCreateRequest;
+import com.campushub.modules.dispute.dto.DisputeResolveRequest;
+import com.campushub.modules.dispute.enums.DisputeReason;
+import com.campushub.modules.dispute.enums.DisputeStatus;
+import com.campushub.modules.dispute.repository.OrderDisputeRepository;
+import com.campushub.modules.dispute.service.DisputeService;
 import com.campushub.modules.locker.entity.Compartment;
 import com.campushub.modules.locker.entity.CompartmentStatus;
 import com.campushub.modules.locker.entity.Locker;
@@ -47,6 +55,11 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -96,6 +109,12 @@ public class WalletIntegrationTest {
 
     @Autowired
     private PayoutRequestRepository payoutRequestRepository;
+
+    @Autowired
+    private DisputeService disputeService;
+
+    @Autowired
+    private OrderDisputeRepository disputeRepository;
 
     private User buyer;
     private User seller;
@@ -461,6 +480,204 @@ public class WalletIntegrationTest {
         Wallet buyerWallet = walletRepository.findByUserId(buyer.getId()).orElseThrow();
         assertEquals(0, initialBuyerBalance.add(new BigDecimal("120000.00")).compareTo(buyerWallet.getBalance()));
         assertTrue(walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND));
+    }
+
+    private Order settlementOrder(OrderStatus status) {
+        Product product = new Product();
+        product.setTitle("Settlement integrity item");
+        product.setDescription("Settlement regression");
+        product.setPrice(new BigDecimal("100000.00"));
+        product.setCategory(category);
+        product.setOwner(seller);
+        product.setStatus(ProductStatus.RENTED);
+        product = productRepository.save(product);
+
+        Order order = new Order();
+        order.setOrderNumber("ORD-SETTLEMENT-" + System.nanoTime());
+        order.setBuyer(buyer);
+        order.setSeller(seller);
+        order.setProduct(product);
+        order.setPriceSnapshot(new BigDecimal("100000.00"));
+        order.setDepositAmount(new BigDecimal("200000.00"));
+        order.setSellerPayout(new BigDecimal("90000.00"));
+        order.setPlatformFee(new BigDecimal("10000.00"));
+        order.setOrderType(OrderType.RENTAL);
+        order.setPaymentStatus(PaymentStatus.PAID);
+        order.setStatus(status);
+        walletService.getOrCreateWallet(buyer.getId());
+        walletService.getOrCreateWallet(seller.getId());
+        return orderRepository.save(order);
+    }
+
+    private Long openDispute(Order order) {
+        DisputeCreateRequest request = new DisputeCreateRequest();
+        request.setReason(DisputeReason.EMPTY_COMPARTMENT);
+        request.setDescription("Settlement integrity dispute");
+        return disputeService.createDispute(order.getId(), request, buyer.getUsername()).getId();
+    }
+
+    private void resolve(Long disputeId, DisputeStatus resolution) {
+        DisputeResolveRequest request = new DisputeResolveRequest();
+        request.setResolution(resolution);
+        disputeService.resolveDispute(disputeId, request, "wallet_admin");
+    }
+
+    private void assertBalance(User user, String amount) {
+        assertEquals(0, new BigDecimal(amount).compareTo(
+                walletRepository.findByUserId(user.getId()).orElseThrow().getBalance()));
+    }
+
+    private List<ErrorCode> race(Runnable first, Runnable second) throws Exception {
+        var executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            var tasks = List.of(first, second).stream().map(action -> executor.submit(() -> {
+                ready.countDown();
+                assertTrue(start.await(10, TimeUnit.SECONDS));
+                try {
+                    action.run();
+                    return (ErrorCode) null;
+                } catch (AppException ex) {
+                    return ex.getErrorCode();
+                }
+            })).toList();
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            return Arrays.asList(tasks.get(0).get(15, TimeUnit.SECONDS), tasks.get(1).get(15, TimeUnit.SECONDS));
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void openDisputeHoldsSettlementAndSellerResolutionReleasesCompletedOrder() {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        Long disputeId = openDispute(order);
+        walletService.creditOrderPayout(order);
+        walletService.refundRentalDeposit(order);
+        assertBalance(seller, "0");
+        assertBalance(buyer, "0");
+        assertFalse(walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_PAYOUT));
+        assertFalse(walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.DEPOSIT_REFUND));
+
+        resolve(disputeId, DisputeStatus.RESOLVED_PAYOUT_SELLER);
+        assertBalance(seller, "90000");
+        assertBalance(buyer, "200000");
+        walletService.creditOrderPayout(order);
+        walletService.refundRentalDeposit(order);
+        assertBalance(seller, "90000");
+        assertBalance(buyer, "200000");
+    }
+
+    @Test
+    void sellerResolutionDoesNotReleaseFundsBeforeCompletion() {
+        Order order = settlementOrder(OrderStatus.RENTING);
+        resolve(openDispute(order), DisputeStatus.RESOLVED_PAYOUT_SELLER);
+        walletService.creditOrderPayout(order);
+        walletService.refundRentalDeposit(order);
+        assertBalance(seller, "0");
+        assertBalance(buyer, "0");
+
+        order.setStatus(OrderStatus.COMPLETED);
+        order = orderRepository.save(order);
+        walletService.creditOrderPayout(order);
+        walletService.refundRentalDeposit(order);
+        assertBalance(seller, "90000");
+        assertBalance(buyer, "200000");
+    }
+
+    @Test
+    void settledDisputeRefundRequiresReconciliationAndRollsBackResolution() {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        walletService.creditOrderPayout(order);
+        walletService.refundRentalDeposit(order);
+        Long disputeId = openDispute(order);
+
+        AppException error = assertThrows(AppException.class,
+                () -> resolve(disputeId, DisputeStatus.RESOLVED_REFUND_BUYER));
+        assertEquals(ErrorCode.ORDER_REFUND_REQUIRES_RECONCILIATION, error.getErrorCode());
+        assertEquals(DisputeStatus.OPEN, disputeRepository.findById(disputeId).orElseThrow().getStatus());
+        assertEquals(OrderStatus.COMPLETED, orderRepository.findById(order.getId()).orElseThrow().getStatus());
+        assertNull(orderRepository.findById(order.getId()).orElseThrow().getRefundedAt());
+        assertBalance(seller, "90000");
+        assertBalance(buyer, "200000");
+        assertFalse(walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND));
+    }
+
+    @Test
+    void depositRefundAloneBlocksFullRefund() {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        walletService.refundRentalDeposit(order);
+        AppException error = assertThrows(AppException.class, () -> walletService.refundOrderPayment(order, "Test"));
+        assertEquals(ErrorCode.ORDER_REFUND_REQUIRES_RECONCILIATION, error.getErrorCode());
+        assertBalance(buyer, "200000");
+        assertBalance(seller, "0");
+    }
+
+    @Test
+    void fullRefundPreventsLaterPayoutAndDepositRefund() {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        walletService.refundOrderPayment(order, "Test");
+        walletService.creditOrderPayout(order);
+        walletService.refundRentalDeposit(order);
+        walletService.refundOrderPayment(order, "Retry");
+        Order refundedOrder = orderRepository.findById(order.getId()).orElseThrow();
+        assertEquals(PaymentStatus.REFUNDED, refundedOrder.getPaymentStatus());
+        assertNotNull(refundedOrder.getRefundedAt());
+        assertBalance(buyer, "300000");
+        assertBalance(seller, "0");
+        assertFalse(walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_PAYOUT));
+        assertFalse(walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.DEPOSIT_REFUND));
+    }
+
+    @Test
+    void concurrentPayoutAndDepositRetriesCreditOnce() throws Exception {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        assertTrue(race(() -> walletService.creditOrderPayout(order),
+                () -> walletService.creditOrderPayout(order)).stream().allMatch(result -> result == null));
+        assertTrue(race(() -> walletService.refundRentalDeposit(order),
+                () -> walletService.refundRentalDeposit(order)).stream().allMatch(result -> result == null));
+        assertBalance(seller, "90000");
+        assertBalance(buyer, "200000");
+    }
+
+    @Test
+    void concurrentPayoutAndFullRefundCannotBothReleaseEscrow() throws Exception {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        List<ErrorCode> results = race(() -> walletService.creditOrderPayout(order),
+                () -> walletService.refundOrderPayment(order, "Concurrent refund"));
+        assertTrue(results.stream().allMatch(result -> result == null
+                || result == ErrorCode.ORDER_REFUND_REQUIRES_RECONCILIATION));
+        boolean paidSeller = walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_PAYOUT);
+        boolean refunded = walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND);
+        assertNotEquals(paidSeller, refunded);
+        assertBalance(seller, paidSeller ? "90000" : "0");
+        assertBalance(buyer, refunded ? "300000" : "0");
+    }
+
+    @Test
+    void concurrentDisputeCreationCreatesOnlyOneOpenDispute() throws Exception {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        List<ErrorCode> results = race(() -> openDispute(order), () -> openDispute(order));
+        assertEquals(1, results.stream().filter(result -> result == null).count());
+        assertEquals(1, results.stream().filter(result -> result == ErrorCode.DISPUTE_ALREADY_EXISTS).count());
+        assertEquals(1, disputeRepository.findByOrderIdOrderByCreatedAtDesc(order.getId()).size());
+    }
+
+    @Test
+    void concurrentDisputeResolutionRefundsOnlyOnce() throws Exception {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        Long disputeId = openDispute(order);
+        List<ErrorCode> results = race(() -> resolve(disputeId, DisputeStatus.RESOLVED_REFUND_BUYER),
+                () -> resolve(disputeId, DisputeStatus.RESOLVED_REFUND_BUYER));
+        assertEquals(1, results.stream().filter(result -> result == null).count());
+        assertEquals(1, results.stream().filter(result -> result == ErrorCode.DISPUTE_ALREADY_RESOLVED).count());
+        assertBalance(buyer, "300000");
+        assertBalance(seller, "0");
+        assertEquals(1, walletTransactionRepository.findAll().stream()
+                .filter(tx -> order.getId().equals(tx.getOrderId()) && tx.getType() == TransactionType.ORDER_REFUND).count());
     }
 
     @Test

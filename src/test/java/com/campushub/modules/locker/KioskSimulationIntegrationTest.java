@@ -23,34 +23,49 @@ import com.campushub.modules.order.entity.OrderStatus;
 import com.campushub.modules.order.entity.OrderType;
 import com.campushub.modules.order.entity.PaymentStatus;
 import com.campushub.modules.order.repository.OrderRepository;
+import com.campushub.modules.order.service.MockLockerService;
 import com.campushub.modules.user.entity.User;
 import com.campushub.modules.user.repository.UserRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ActiveProfiles("test")
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:kiosk-sim-it;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=3000")
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:kiosk-sim-it;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=3000",
+        "app.order.require-payment-for-fulfillment=true"
+})
 @AutoConfigureMockMvc
 @Transactional
 public class KioskSimulationIntegrationTest {
@@ -65,6 +80,7 @@ public class KioskSimulationIntegrationTest {
     @Autowired private CategoryRepository categoryRepository;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private RedisResilientService redisResilientService;
+    @MockitoSpyBean private MockLockerService hardware;
 
     private User seller;
     private User buyer;
@@ -293,6 +309,8 @@ public class KioskSimulationIntegrationTest {
 
     @Test
     public void testRateLimitDoesNotLockOutDifferentClientIp() throws Exception {
+        compA.setStatus(CompartmentStatus.OCCUPIED);
+        compartmentRepository.saveAndFlush(compA);
         Order order = new Order();
         order.setOrderNumber("ORD-RL-ISO-" + System.nanoTime());
         order.setBuyer(buyer);
@@ -332,5 +350,206 @@ public class KioskSimulationIntegrationTest {
                         .content(objectMapper.writeValueAsString(new KioskPickupRequest("112233"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirm", "reopen"})
+    void staleDepositSessionCannotChangeOrReopenDepositedOrder(String operation) throws Exception {
+        Order order = createOrder(OrderStatus.AWAITING_DEPOSIT);
+        String first = openSession(order, "deposit");
+        String stale = openSession(order, "deposit");
+        confirm(first, true).andExpect(status().isOk());
+        String issuedPin = orderRepository.findById(order.getId()).orElseThrow().getPickupCodeHash();
+        clearInvocations(hardware);
+
+        sessionOperation(stale, operation, true)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_ORDER_STATUS"));
+
+        verifyNoInteractions(hardware);
+        assertEquals(issuedPin, orderRepository.findById(order.getId()).orElseThrow().getPickupCodeHash());
+        assertEquals(CompartmentStatus.OCCUPIED, compartmentRepository.findById(compA.getId()).orElseThrow().getStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirm", "reopen"})
+    void stalePickupSessionCannotOpenReusedCompartment(String operation) throws Exception {
+        Order order = createOrder(OrderStatus.READY_FOR_PICKUP);
+        String first = openSession(order, "pickup");
+        String stale = openSession(order, "pickup");
+        confirm(first, false).andExpect(status().isOk());
+        compA.setStatus(CompartmentStatus.RESERVED);
+        compartmentRepository.saveAndFlush(compA);
+        clearInvocations(hardware);
+
+        sessionOperation(stale, operation, false)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_ORDER_STATUS"));
+
+        verifyNoInteractions(hardware);
+        assertEquals(OrderStatus.COMPLETED, orderRepository.findById(order.getId()).orElseThrow().getStatus());
+        assertEquals(CompartmentStatus.RESERVED, compartmentRepository.findById(compA.getId()).orElseThrow().getStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirm", "reopen"})
+    void sessionRejectsChangedAssignment(String operation) throws Exception {
+        Order order = createOrder(OrderStatus.AWAITING_DEPOSIT);
+        String token = openSession(order, "deposit");
+        order.setCompartment(compB);
+        order.setLocker(lockerB);
+        orderRepository.saveAndFlush(order);
+        clearInvocations(hardware);
+
+        sessionOperation(token, operation, true)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_COMPARTMENT_STATUS"));
+        verifyNoInteractions(hardware);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirm", "reopen"})
+    void sessionRechecksPaymentBeforeHardwareAccess(String operation) throws Exception {
+        Order order = createOrder(OrderStatus.AWAITING_DEPOSIT);
+        String token = openSession(order, "deposit");
+        order.setPaymentStatus(PaymentStatus.REFUNDED);
+        orderRepository.saveAndFlush(order);
+        clearInvocations(hardware);
+
+        sessionOperation(token, operation, true)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_PAYMENT_STATUS"));
+        verifyNoInteractions(hardware);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirm", "reopen"})
+    void pickupSessionRechecksDeadline(String operation) throws Exception {
+        Order order = createOrder(OrderStatus.READY_FOR_PICKUP);
+        String token = openSession(order, "pickup");
+        order.setPickupDeadline(LocalDateTime.now().minusMinutes(1));
+        orderRepository.saveAndFlush(order);
+        clearInvocations(hardware);
+
+        sessionOperation(token, operation, false)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("PICKUP_CODE_EXPIRED"));
+        verifyNoInteractions(hardware);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"pickup", "sessions/pickup"})
+    void expiredPinCannotOpenCompartmentBeforeExpirationJobRuns(String path) throws Exception {
+        Order order = createOrder(OrderStatus.READY_FOR_PICKUP);
+        order.setPickupDeadline(LocalDateTime.now().minusMinutes(1));
+        orderRepository.saveAndFlush(order);
+        clearInvocations(hardware);
+
+        mockMvc.perform(post("/api/v1/kiosk/lockers/" + lockerA.getId() + "/" + path)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new KioskPickupRequest("112233"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("PICKUP_CODE_EXPIRED"));
+        verifyNoInteractions(hardware);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"confirm", "reopen"})
+    void sessionCannotActOnIsolatedCompartment(String operation) throws Exception {
+        Order order = createOrder(OrderStatus.AWAITING_DEPOSIT);
+        String token = openSession(order, "deposit");
+        compA.setStatus(CompartmentStatus.ERROR);
+        compartmentRepository.saveAndFlush(compA);
+        clearInvocations(hardware);
+
+        sessionOperation(token, operation, true)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_COMPARTMENT_STATUS"));
+        verifyNoInteractions(hardware);
+    }
+
+    @Test
+    void cancelledSessionCannotBeConfirmedOrReopened() throws Exception {
+        String token = openSession(createOrder(OrderStatus.AWAITING_DEPOSIT), "deposit");
+        sessionOperation(token, "cancel", true).andExpect(status().isOk());
+        clearInvocations(hardware);
+        for (String operation : List.of("confirm", "reopen")) {
+            sessionOperation(token, operation, true).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("KIOSK_SESSION_NOT_FOUND"));
+        }
+        verifyNoInteractions(hardware);
+    }
+
+    @Test
+    void malformedStoredSessionIsRejectedWithoutHardwareAccess() throws Exception {
+        redisResilientService.set("kiosk:session:malformed", "invalid|1|BUYER_PICKUP|1", Duration.ofMinutes(1));
+        clearInvocations(hardware);
+        sessionOperation("malformed", "confirm", false).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("KIOSK_SESSION_NOT_FOUND"));
+        verifyNoInteractions(hardware);
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void concurrentConfirmationsFinalizeOnlyOnce() throws Exception {
+        Order order = createOrder(OrderStatus.AWAITING_DEPOSIT);
+        String token = openSession(order, "deposit");
+        var executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<Integer> confirm = () -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new AssertionError("Start timed out");
+                return sessionOperation(token, "confirm", true).andReturn().getResponse().getStatus();
+            };
+            var first = executor.submit(confirm);
+            var second = executor.submit(confirm);
+            org.junit.jupiter.api.Assertions.assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            var statuses = new java.util.ArrayList<>(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)));
+            statuses.sort(Integer::compareTo);
+            assertEquals(List.of(200, 400), statuses);
+            assertEquals(OrderStatus.READY_FOR_PICKUP, orderRepository.findById(order.getId()).orElseThrow().getStatus());
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private Order createOrder(OrderStatus status) {
+        compA.setStatus(status == OrderStatus.READY_FOR_PICKUP ? CompartmentStatus.OCCUPIED : CompartmentStatus.RESERVED);
+        compartmentRepository.saveAndFlush(compA);
+        Order order = new Order();
+        order.setOrderNumber("ORD-GUARD-" + System.nanoTime());
+        order.setBuyer(buyer);
+        order.setSeller(seller);
+        order.setProduct(product);
+        order.setLocker(lockerA);
+        order.setCompartment(compA);
+        order.setPriceSnapshot(product.getPrice());
+        order.setPaymentStatus(PaymentStatus.PAID);
+        order.setStatus(status);
+        order.setPickupDeadline(LocalDateTime.now().plusHours(1));
+        order.setPickupCodeHash(passwordEncoder.encode("112233"));
+        return orderRepository.saveAndFlush(order);
+    }
+
+    private String openSession(Order order, String action) throws Exception {
+        Object request = "deposit".equals(action) ? new KioskDepositRequest(order.getOrderNumber()) : new KioskPickupRequest("112233");
+        MvcResult result = mockMvc.perform(post("/api/v1/kiosk/lockers/" + lockerA.getId() + "/sessions/" + action)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk()).andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).get("sessionToken").asText();
+    }
+
+    private org.springframework.test.web.servlet.ResultActions confirm(String token, boolean detected) throws Exception {
+        return sessionOperation(token, "confirm", detected);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions sessionOperation(String token, String action, boolean detected) throws Exception {
+        return mockMvc.perform(post("/api/v1/kiosk/lockers/" + lockerA.getId() + "/sessions/" + token + "/" + action)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new KioskSessionConfirmRequest(detected))));
     }
 }

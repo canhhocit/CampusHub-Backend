@@ -97,6 +97,8 @@ app:
   kiosk:
     max-failed-attempts: ${KIOSK_MAX_FAILED_ATTEMPTS:5}
     lockout-duration-minutes: ${KIOSK_LOCKOUT_MINUTES:10}
+  google:
+    client-id: ${GOOGLE_CLIENT_ID:}
 
 
 

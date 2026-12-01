@@ -52,6 +52,15 @@ public class AuthController {
         return ResponseEntity.ok(response);
     }
 
+    @PostMapping("/google")
+    @Operation(summary = "Login with Google", description = "Authenticate or register user via Google Identity Services ID token. Returns JWT access token and sets refresh token cookie.")
+    public ResponseEntity<TokenResponse> loginWithGoogle(@Valid @RequestBody GoogleLoginRequest request,
+                                                         HttpServletRequest httpRequest,
+                                                         HttpServletResponse httpResponse) {
+        TokenResponse response = authService.loginWithGoogle(request, httpRequest, httpResponse);
+        return ResponseEntity.ok(response);
+    }
+
     @PostMapping("/refresh")
     @Operation(summary = "Refresh access token", description = "Get new access token using refresh token from cookie")
     public ResponseEntity<TokenResponse> refresh(HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
@@ -104,6 +113,7 @@ public class AuthController {
             response.put("email", u.getEmail());
             response.put("citizenId", u.getCitizenId());
             response.put("dateOfBirth", u.getDateOfBirth());
+            response.put("authProvider", u.getAuthProvider());
         });
         return ResponseEntity.ok(response);
     }

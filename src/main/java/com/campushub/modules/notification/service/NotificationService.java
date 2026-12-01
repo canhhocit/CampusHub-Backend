@@ -29,13 +29,27 @@ public class NotificationService {
 
     @Transactional
     public void createNotification(User user, String title, String message, String type, String referenceType, Long referenceId) {
+        saveNotification(user, title, message, type, referenceType, referenceId);
+    }
+
+    /**
+     * Uses an independent transaction for non-critical delivery hints. Callers must still
+     * catch any transaction-completion exception so the primary business action succeeds.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public void createBestEffortNotification(User user, String title, String message, String type,
+                                             String referenceType, Long referenceId) {
+        saveNotification(user, title, message, type, referenceType, referenceId);
+    }
+
+    private void saveNotification(User user, String title, String message, String type, String referenceType, Long referenceId) {
         if (user == null) return;
         try {
             Notification notification = new Notification(user, title, message, type, referenceType, referenceId);
             notificationRepository.save(notification);
             log.debug("Created notification [{}] for user #{}", type, user.getId());
         } catch (Exception e) {
-            log.error("Failed to save notification for user #{}: {}", user.getId(), e.getMessage());
+            log.error("Failed to save notification for user #{}: {}", user.getId(), e.getClass().getSimpleName());
         }
     }
 

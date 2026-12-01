@@ -188,7 +188,7 @@ Tham khảo đầy đủ tại [`.env.example`](.env.example). Các nhóm biến
 
 ## Kiểm thử và CI
 
-Toàn bộ test chạy cô lập trên H2 in-memory với profile `test` (không cần PostgreSQL, Redis hay PayOS thật):
+Bộ regression mặc định chạy cô lập trên H2 in-memory với profile `test` (không cần PostgreSQL, Redis hay PayOS thật):
 
 ```bash
 mvn -B clean test
@@ -200,7 +200,26 @@ mvn -B clean test
 mvn -B clean test "-Dsurefire.runOrder=reversealphabetical"
 ```
 
-Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) tự động chạy `mvn -B clean test` trên `ubuntu-latest` (Java 17 Temurin) cho mọi `push` và `pull_request` vào `main`.
+Workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) chạy bộ regression và một job PostgreSQL 14 riêng trên `ubuntu-latest` (Java 17 Temurin) cho mọi `push` và `pull_request` vào `main`.
+
+Job PostgreSQL chạy `mvn -B -Ppostgres-integration verify`: Flyway áp dụng migration vào database test, Hibernate kiểm tra schema bằng `validate`, sau đó test đọc/ghi và khóa bản ghi qua repository. Job này không thay thế kiểm thử race trên PostgreSQL/Redis.
+
+Để chạy cùng bộ test trên máy phát triển, dùng database dùng riêng cho test, không dùng database ứng dụng:
+
+```powershell
+docker run --rm --name campushub-postgres-test -e POSTGRES_DB=campushub_test -e POSTGRES_USER=campushub_test -e POSTGRES_PASSWORD=disposable_test_password -p 55432:5432 postgres:14
+```
+
+Trong terminal thứ hai, sau khi PostgreSQL sẵn sàng:
+
+```powershell
+$env:CAMPUSHUB_TEST_DB_URL = "jdbc:postgresql://localhost:55432/campushub_test"
+$env:CAMPUSHUB_TEST_DB_USER = "campushub_test"
+$env:CAMPUSHUB_TEST_DB_PASSWORD = "disposable_test_password"
+mvn -B -Ppostgres-integration verify
+```
+
+Test từ chối URL ngoài localhost hoặc database không có tên `campushub_test`, và không fallback sang `DB_URL`. Dừng container sau khi test bằng `docker stop campushub-postgres-test`. Migration startup không tự gọi `repair`; lỗi checksum cần được kiểm tra và xử lý bảo trì có chủ đích, không tự sửa lịch sử migration.
 
 ---
 

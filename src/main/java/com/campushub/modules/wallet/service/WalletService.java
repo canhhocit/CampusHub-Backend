@@ -2,8 +2,12 @@ package com.campushub.modules.wallet.service;
 
 import com.campushub.common.exception.AppException;
 import com.campushub.common.exception.ErrorCode;
+import com.campushub.modules.dispute.enums.DisputeStatus;
+import com.campushub.modules.dispute.repository.OrderDisputeRepository;
 import com.campushub.modules.order.entity.Order;
+import com.campushub.modules.order.entity.OrderStatus;
 import com.campushub.modules.order.entity.PaymentStatus;
+import com.campushub.modules.order.repository.OrderRepository;
 import com.campushub.modules.user.entity.User;
 import com.campushub.modules.user.repository.UserRepository;
 import com.campushub.modules.wallet.dto.*;
@@ -41,6 +45,8 @@ public class WalletService {
     private final PayoutRequestRepository payoutRequestRepository;
     private final UserRepository userRepository;
     private final SystemSettingService systemSettingService;
+    private final OrderRepository orderRepository;
+    private final OrderDisputeRepository disputeRepository;
     private final com.campushub.infrastructure.idempotency.IdempotencyService idempotencyService;
 
     public WalletService(
@@ -50,6 +56,8 @@ public class WalletService {
             PayoutRequestRepository payoutRequestRepository,
             UserRepository userRepository,
             SystemSettingService systemSettingService,
+            OrderRepository orderRepository,
+            OrderDisputeRepository disputeRepository,
             com.campushub.infrastructure.idempotency.IdempotencyService idempotencyService
     ) {
         this.walletRepository = walletRepository;
@@ -58,6 +66,8 @@ public class WalletService {
         this.payoutRequestRepository = payoutRequestRepository;
         this.userRepository = userRepository;
         this.systemSettingService = systemSettingService;
+        this.orderRepository = orderRepository;
+        this.disputeRepository = disputeRepository;
         this.idempotencyService = idempotencyService;
     }
 
@@ -88,6 +98,14 @@ public class WalletService {
     @Transactional
     public void creditOrderPayout(Order order) {
         if (order == null || order.getId() == null) {
+            return;
+        }
+
+        order = orderRepository.findByIdWithLock(order.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        if (order.getStatus() != OrderStatus.COMPLETED
+                || disputeRepository.existsByOrderIdAndStatus(order.getId(), DisputeStatus.OPEN)
+                || walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND)) {
             return;
         }
 
@@ -137,6 +155,14 @@ public class WalletService {
             return;
         }
 
+        order = orderRepository.findByIdWithLock(order.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        if (order.getStatus() != OrderStatus.COMPLETED
+                || disputeRepository.existsByOrderIdAndStatus(order.getId(), DisputeStatus.OPEN)
+                || walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND)) {
+            return;
+        }
+
         if (order.getPaymentStatus() != PaymentStatus.PAID) {
             log.warn("Order #{} is not PAID (status: {}), skipping deposit refund", order.getId(), order.getPaymentStatus());
             return;
@@ -182,6 +208,14 @@ public class WalletService {
             return;
         }
 
+        order = orderRepository.findByIdWithLock(order.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        // All order credits share this lock; never fund a full refund from already released escrow.
+        if (walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_PAYOUT)
+                || walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.DEPOSIT_REFUND)) {
+            throw new AppException(ErrorCode.ORDER_REFUND_REQUIRES_RECONCILIATION);
+        }
+
         if (order.getPaymentStatus() != PaymentStatus.PAID) {
             log.info("Order #{} is not PAID (status: {}), skipping cancellation refund", order.getId(), order.getPaymentStatus());
             return;
@@ -217,6 +251,9 @@ public class WalletService {
         tx.setBalanceAfter(after);
         tx.setDescription((reason != null && !reason.isBlank() ? reason : "Hoàn tiền đơn hàng") + " " + order.getOrderNumber());
         walletTransactionRepository.save(tx);
+        order.setPaymentStatus(PaymentStatus.REFUNDED);
+        order.setRefundedAt(java.time.LocalDateTime.now());
+        orderRepository.save(order);
 
         log.info("Refunded order payment {} VND for order #{} to buyer #{} (new balance: {})",
                 total, order.getId(), buyerId, after);

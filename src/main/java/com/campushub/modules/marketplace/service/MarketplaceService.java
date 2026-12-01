@@ -29,19 +29,22 @@ public class MarketplaceService {
     private final com.campushub.modules.order.repository.OrderRepository orderRepository;
     private final com.campushub.modules.admin.service.SystemSettingService systemSettingService;
     private final com.campushub.modules.locker.repository.LockerRepository lockerRepository;
+    private final SavedSearchService savedSearchService;
 
     public MarketplaceService(ProductRepository productRepository, 
                               CategoryRepository categoryRepository, 
                               UserRepository userRepository,
                               com.campushub.modules.order.repository.OrderRepository orderRepository,
                               com.campushub.modules.admin.service.SystemSettingService systemSettingService,
-                              com.campushub.modules.locker.repository.LockerRepository lockerRepository) {
+                              com.campushub.modules.locker.repository.LockerRepository lockerRepository,
+                              SavedSearchService savedSearchService) {
         this.productRepository = productRepository;
         this.categoryRepository = categoryRepository;
         this.userRepository = userRepository;
         this.orderRepository = orderRepository;
         this.systemSettingService = systemSettingService;
         this.lockerRepository = lockerRepository;
+        this.savedSearchService = savedSearchService;
     }
 
     private CategoryResponse mapCategory(Category category) {
@@ -170,6 +173,29 @@ public class MarketplaceService {
     }
 
     @Transactional(readOnly = true)
+    public List<ProductResponse> getRelatedPublicProducts(Long id, int size) {
+        Product product = productRepository.findPublicById(
+                        id,
+                        ProductStatus.ACTIVE,
+                        com.campushub.common.enums.UserStatus.ACTIVE)
+                .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND));
+
+        Long lockerId = product.getLocker() == null ? null : product.getLocker().getId();
+        return productRepository.findRelatedPublicProducts(
+                        product.getId(),
+                        product.getCategory().getId(),
+                        product.getListingType(),
+                        lockerId,
+                        product.getPrice(),
+                        ProductStatus.ACTIVE,
+                        com.campushub.common.enums.UserStatus.ACTIVE,
+                        org.springframework.data.domain.PageRequest.of(0, size))
+                .stream()
+                .map(this::mapProduct)
+                .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
     public Page<ProductResponse> getMyProducts(String username, ProductStatus status, Pageable pageable) {
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
@@ -237,6 +263,7 @@ public class MarketplaceService {
         }
 
         product = productRepository.save(product);
+        savedSearchService.notifyNewListing(product);
         return mapProduct(product);
     }
 

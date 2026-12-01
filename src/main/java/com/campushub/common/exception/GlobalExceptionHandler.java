@@ -1,5 +1,9 @@
 package com.campushub.common.exception;
 
+import com.campushub.common.security.RequestCorrelationFilter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -13,6 +17,7 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(AppException.class)
     public ResponseEntity<Map<String, String>> handleAppException(AppException ex) {
@@ -60,7 +65,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> handleGlobalException(Exception ex) {
-        ex.printStackTrace();
+        log.error("request_failed requestId={} exceptionType={}",
+                MDC.get(RequestCorrelationFilter.MDC_KEY), ex.getClass().getSimpleName());
         Map<String, String> body = new HashMap<>();
         body.put("error", "INTERNAL_SERVER_ERROR");
         body.put("message", "An unexpected error occurred. Please try again later.");

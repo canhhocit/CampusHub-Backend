@@ -15,6 +15,8 @@ public enum ErrorCode {
     RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "Too many requests. Please try again later."),
     CATEGORY_NOT_FOUND(HttpStatus.NOT_FOUND, "Category not found"),
     PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "Product not found"),
+    SAVED_SEARCH_NOT_FOUND(HttpStatus.NOT_FOUND, "Saved search not found"),
+    SAVED_SEARCH_LIMIT_REACHED(HttpStatus.CONFLICT, "At most 20 saved searches are allowed per user"),
     UNAUTHORIZED_ACTION(HttpStatus.FORBIDDEN, "You do not have permission to perform this action"),
     CONCURRENT_UPDATE(HttpStatus.CONFLICT, "The resource was updated by another transaction. Please refresh and try again."),
     INVALID_PRODUCT_STATUS(HttpStatus.BAD_REQUEST, "Invalid product status transition"),
@@ -68,6 +70,7 @@ public enum ErrorCode {
     IDENTITY_RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "Bạn đã vượt quá số lần thử xác minh trong ngày. Vui lòng thử lại sau."),
     IDENTITY_VERIFICATION_REQUIRED(HttpStatus.BAD_REQUEST, "Vui lòng hoàn thành luồng xác minh eKYC trực tuyến (OCR, Liveness, Face Match)."),
     IDENTITY_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Dịch vụ nhận diện sinh trắc học hiện không khả dụng. Vui lòng thử lại sau."),
+    ORDER_REFUND_REQUIRES_RECONCILIATION(HttpStatus.CONFLICT, "Automatic full refund is blocked because seller payout or deposit refund was already issued. Contact an administrator for manual financial reconciliation; no additional funds have been credited."),
     WALLET_NOT_FOUND(HttpStatus.NOT_FOUND, "Không tìm thấy ví của người dùng"),
     INSUFFICIENT_WALLET_BALANCE(HttpStatus.BAD_REQUEST, "Số dư ví không đủ để thực hiện giao dịch"),
     INVALID_WITHDRAWAL_AMOUNT(HttpStatus.BAD_REQUEST, "Số tiền rút không hợp lệ (tối thiểu 10,000 VNĐ)"),
@@ -85,7 +88,24 @@ public enum ErrorCode {
     IDEMPOTENT_OPERATION_IN_PROGRESS(HttpStatus.CONFLICT, "Giao dịch đang được xử lý, vui lòng không gửi lại yêu cầu."),
     KIOSK_RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "Bạn đã nhập sai mã PIN quá nhiều lần. Trạm tủ tạm thời bị khóa thử lại để bảo vệ tài sản."),
     KIOSK_SESSION_NOT_FOUND(HttpStatus.BAD_REQUEST, "Phiên mở tủ không tồn tại hoặc đã hết hạn. Vui lòng xác thực lại."),
-    KIOSK_SENSOR_CHECK_FAILED(HttpStatus.BAD_REQUEST, "Trạng thái cảm biến ngăn tủ không khớp với thao tác. Vui lòng kiểm tra lại ngăn tủ.");
+    KIOSK_SENSOR_CHECK_FAILED(HttpStatus.BAD_REQUEST, "Trạng thái cảm biến ngăn tủ không khớp với thao tác. Vui lòng kiểm tra lại ngăn tủ."),
+    GOOGLE_AUTH_NOT_CONFIGURED(HttpStatus.SERVICE_UNAVAILABLE, "Tính năng đăng nhập bằng Google chưa được cấu hình trên máy chủ."),
+    INVALID_GOOGLE_TOKEN(HttpStatus.UNAUTHORIZED, "Mã xác thực Google không hợp lệ hoặc đã hết hạn."),
+    GOOGLE_ACCOUNT_LINK_REQUIRED(HttpStatus.CONFLICT, "Email này đã có tài khoản CampusHub. Vui lòng đăng nhập bằng phương thức đã đăng ký; hệ thống không tự động liên kết tài khoản Google."),
+    ORDER_MESSAGE_CONTENT_REJECTED(HttpStatus.BAD_REQUEST, "Message content is not allowed"),
+    ORDER_MESSAGE_SENDING_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "Messages cannot be sent for this order status"),
+    ORDER_MESSAGE_IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "clientMessageId was already used with different content"),
+    ORDER_MESSAGE_INVALID_READ_BOUNDARY(HttpStatus.BAD_REQUEST, "Invalid message read boundary"),
+    LOCKER_INCIDENT_NOT_FOUND(HttpStatus.NOT_FOUND, "Locker incident not found"),
+    COMPARTMENT_DOES_NOT_BELONG_TO_LOCKER(HttpStatus.BAD_REQUEST, "Compartment does not belong to the specified locker"),
+    OFFER_NOT_FOUND(HttpStatus.NOT_FOUND, "Offer not found"),
+    OFFER_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "Offers are not allowed for this listing"),
+    OFFER_INVALID_AMOUNT(HttpStatus.BAD_REQUEST, "Offer amount must be greater than zero"),
+    OFFER_ACTIVE_EXISTS(HttpStatus.CONFLICT, "An active offer already exists for this product"),
+    OFFER_EXPIRED(HttpStatus.BAD_REQUEST, "Offer has expired"),
+    OFFER_COUNTER_LIMIT_REACHED(HttpStatus.CONFLICT, "Maximum 2 counter-offers reached"),
+    OFFER_INVALID_STATE(HttpStatus.CONFLICT, "Offer is not in a valid state for this action"),
+    OFFER_UNAUTHORIZED(HttpStatus.FORBIDDEN, "You are not authorized to perform this offer action");
 
     private final HttpStatus status;
     private final String message;
