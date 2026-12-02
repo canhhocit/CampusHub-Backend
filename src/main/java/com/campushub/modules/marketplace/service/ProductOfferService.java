@@ -111,7 +111,7 @@ public class ProductOfferService {
         return offerRepository.findBySellerId(user.getId(), pageable).map(this::map);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = OfferExpiredException.class)
     public ProductOfferResponse counter(Long offerId, ProductOfferCounterRequest request, String username) {
         validateAmount(request.getAmount());
         ProductOffer offer = offerRepository.findByIdWithLock(offerId)
@@ -134,13 +134,14 @@ public class ProductOfferService {
         return map(offer);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = OfferExpiredException.class)
     public ProductOfferResponse accept(Long offerId, String username) {
         ProductOffer offer = offerRepository.findByIdWithLock(offerId)
                 .orElseThrow(() -> new AppException(ErrorCode.OFFER_NOT_FOUND));
         expireIfNeeded(offer);
 
         if (offer.getStatus() == ProductOfferStatus.ACCEPTED) {
+            requireParticipant(offer, username);
             return map(offer);
         }
         if (offer.getStatus() != ProductOfferStatus.PENDING
@@ -175,6 +176,9 @@ public class ProductOfferService {
 
         var feeCalc = systemSettingService.calculateFees(
                 OrderType.PURCHASE, offer.getAmount(), null, null, null);
+        User notificationRecipient = offer.getStatus() == ProductOfferStatus.PENDING
+                ? offer.getBuyer()
+                : offer.getSeller();
         Order order = new Order();
         order.setOrderNumber("ORD-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
         order.setProduct(product);
@@ -192,11 +196,11 @@ public class ProductOfferService {
         offer.setStatus(ProductOfferStatus.ACCEPTED);
         offer.setAcceptedOrder(order);
         offer = offerRepository.save(offer);
-        notify(offer.getBuyer(), "Offer accepted", "Your offer was accepted. A draft order was created.", offer);
+        notify(notificationRecipient, "Offer accepted", "The offer was accepted. A draft order is waiting for seller confirmation.", offer);
         return map(offer);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = OfferExpiredException.class)
     public ProductOfferResponse reject(Long offerId, String username) {
         ProductOffer offer = offerRepository.findByIdWithLock(offerId)
                 .orElseThrow(() -> new AppException(ErrorCode.OFFER_NOT_FOUND));
@@ -212,7 +216,7 @@ public class ProductOfferService {
         return map(offer);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = OfferExpiredException.class)
     public ProductOfferResponse cancel(Long offerId, String username) {
         ProductOffer offer = offerRepository.findByIdWithLock(offerId)
                 .orElseThrow(() -> new AppException(ErrorCode.OFFER_NOT_FOUND));
@@ -228,12 +232,19 @@ public class ProductOfferService {
     }
 
     private void expireIfNeeded(ProductOffer offer) {
-        if (offer.getExpiresAt().isBefore(LocalDateTime.now())
+        if (!offer.getExpiresAt().isAfter(LocalDateTime.now())
                 && (offer.getStatus() == ProductOfferStatus.PENDING
                 || offer.getStatus() == ProductOfferStatus.COUNTERED)) {
             offer.setStatus(ProductOfferStatus.EXPIRED);
             offerRepository.save(offer);
-            throw new AppException(ErrorCode.OFFER_EXPIRED);
+            throw new OfferExpiredException();
+        }
+    }
+
+    private void requireParticipant(ProductOffer offer, String username) {
+        if (!offer.getBuyer().getUsername().equals(username)
+                && !offer.getSeller().getUsername().equals(username)) {
+            throw new AppException(ErrorCode.OFFER_UNAUTHORIZED);
         }
     }
 
@@ -258,7 +269,7 @@ public class ProductOfferService {
 
     private void notify(User recipient, String title, String message, ProductOffer offer) {
         notificationService.createBestEffortNotification(
-                recipient, "OFFER", message, "OFFER", String.valueOf(offer.getId()), offer.getId());
+                recipient, title, message, "OFFER", "OFFER", offer.getId());
     }
 
     private ProductOfferResponse map(ProductOffer offer) {
@@ -278,5 +289,11 @@ public class ProductOfferService {
         response.setCreatedAt(offer.getCreatedAt());
         response.setUpdatedAt(offer.getUpdatedAt());
         return response;
+    }
+
+    private static final class OfferExpiredException extends AppException {
+        private OfferExpiredException() {
+            super(ErrorCode.OFFER_EXPIRED);
+        }
     }
 }

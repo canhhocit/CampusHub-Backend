@@ -35,7 +35,9 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -55,6 +57,7 @@ class ProductOfferIntegrationTest {
 
     private User buyer;
     private User seller;
+    private User outsider;
     private Product product;
     private Category category;
 
@@ -62,6 +65,7 @@ class ProductOfferIntegrationTest {
     void setUp() {
         buyer = user("offer-buyer");
         seller = user("offer-seller");
+        outsider = user("offer-outsider");
         category = new Category();
         category.setName("Offer category " + UUID.randomUUID());
         category.setSlug("offer-" + UUID.randomUUID());
@@ -88,10 +92,12 @@ class ProductOfferIntegrationTest {
         }
         deleteNotifications(buyer);
         deleteNotifications(seller);
+        deleteNotifications(outsider);
         productRepository.delete(product);
         categoryRepository.delete(category);
         userRepository.delete(buyer);
         userRepository.delete(seller);
+        userRepository.delete(outsider);
     }
 
     private void deleteNotifications(User user) {
@@ -122,6 +128,61 @@ class ProductOfferIntegrationTest {
         assertEquals(ProductOfferStatus.ACCEPTED, offer.getStatus());
         assertEquals(new BigDecimal("85000.00"), offer.getAmount());
         assertNotNull(offer.getAcceptedOrder());
+    }
+
+    @Test
+    void expiredOfferIsPersistedAndDoesNotBlockANewOffer() throws Exception {
+        long expiredOfferId = createOffer("80000.00");
+        ProductOffer offer = offerRepository.findById(expiredOfferId).orElseThrow();
+        offer.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        offerRepository.saveAndFlush(offer);
+
+        mvc.perform(post("/api/v1/offers/" + expiredOfferId + "/cancel").with(auth(buyer)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("OFFER_EXPIRED"));
+
+        assertEquals(ProductOfferStatus.EXPIRED,
+                offerRepository.findById(expiredOfferId).orElseThrow().getStatus());
+        createOffer("79000.00");
+    }
+
+    @Test
+    void acceptedOfferCannotBeReadByAnUnrelatedUser() throws Exception {
+        long offerId = createOffer("80000.00");
+        mvc.perform(post("/api/v1/offers/" + offerId + "/accept").with(auth(seller)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+
+        mvc.perform(post("/api/v1/offers/" + offerId + "/accept").with(auth(outsider)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("OFFER_UNAUTHORIZED"));
+    }
+
+    @Test
+    void acceptingCounterOfferNotifiesSellerWithSpecificTitle() throws Exception {
+        long offerId = createOffer("80000.00");
+        mvc.perform(post("/api/v1/offers/" + offerId + "/counter")
+                        .with(auth(seller))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":85000.00}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(post("/api/v1/offers/" + offerId + "/accept").with(auth(buyer)))
+                .andExpect(status().isOk());
+
+        var sellerNotifications = notificationRepository
+                .findByUserIdOrderByCreatedAtDesc(seller.getId(), PageRequest.of(0, 100))
+                .getContent();
+        var buyerNotifications = notificationRepository
+                .findByUserIdOrderByCreatedAtDesc(buyer.getId(), PageRequest.of(0, 100))
+                .getContent();
+        assertTrue(sellerNotifications.stream().anyMatch(notification ->
+                notification.getTitle().equals("Offer accepted")
+                        && notification.getMessage().contains("seller confirmation")));
+        assertTrue(sellerNotifications.stream().anyMatch(notification ->
+                notification.getTitle().equals("New offer")));
+        assertFalse(buyerNotifications.stream().anyMatch(notification ->
+                notification.getTitle().equals("Offer accepted")));
     }
 
     @Test
