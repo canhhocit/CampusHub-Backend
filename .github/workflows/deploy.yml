@@ -1,0 +1,40 @@
+name: Deploy Backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'pom.xml'
+      - 'Dockerfile'
+      - 'docker-compose.yml'
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & Deploy on Server
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pull latest code
+        run: |
+          cd /opt/campushub
+          git -C CampusHub-Backend pull origin main
+
+      - name: Build & restart backend
+        run: |
+          cd /opt/campushub
+          docker compose build --no-cache backend
+          docker compose up -d backend
+
+      - name: Health check
+        run: |
+          sleep 15
+          curl -sf http://localhost:8080/api/v1/ping | grep -i pong
+          echo "Backend healthy"
