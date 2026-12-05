@@ -33,13 +33,13 @@ class OcrClientConfigTest {
             RestClient.Builder builder = context.getBean("ocrRestClientBuilder", RestClient.Builder.class);
             MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
             RestClient client = builder.build();
-            server.expect(requestTo("http://localhost:8081/api/v1/ocr"))
+            server.expect(requestTo("http://localhost:8001/api/v1/ocr"))
                     .andExpect(header("X-Request-ID", "execution-one"))
                     .andRespond(withSuccess());
-            server.expect(requestTo("http://localhost:8081/api/v1/ocr"))
+            server.expect(requestTo("http://localhost:8001/api/v1/ocr"))
                     .andExpect(header("X-Request-ID", "execution-two"))
                     .andRespond(withSuccess());
-            server.expect(requestTo("http://localhost:8081/api/v1/ocr"))
+            server.expect(requestTo("http://localhost:8001/api/v1/ocr"))
                     .andExpect(headerDoesNotExist("X-Request-ID"))
                     .andRespond(withSuccess());
             var pendingRequest = client.post().uri("/api/v1/ocr");
@@ -59,7 +59,7 @@ class OcrClientConfigTest {
         contextRunner.run(context -> {
             RestClient.Builder builder = context.getBean("ocrRestClientBuilder", RestClient.Builder.class);
             MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-            server.expect(requestTo("http://localhost:8081/api/v1/ocr"))
+            server.expect(requestTo("http://localhost:8001/api/v1/ocr"))
                     .andExpect(headerDoesNotExist("X-Request-ID"))
                     .andRespond(withSuccess());
             MDC.put("requestId", id);
@@ -93,7 +93,7 @@ class OcrClientConfigTest {
             assertThat(context).hasNotFailed().hasSingleBean(RestClient.class);
             RestClient.Builder builder = context.getBean("ocrRestClientBuilder", RestClient.Builder.class);
             MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-            server.expect(requestTo("http://localhost:8081/api/v1/ocr"))
+            server.expect(requestTo("http://localhost:8001/api/v1/ocr"))
                     .andExpect(header("X-Internal-Api-Key", "shared-test-key"))
                     .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
             builder.build().post().uri("/api/v1/ocr").retrieve().toBodilessEntity();
@@ -108,7 +108,7 @@ class OcrClientConfigTest {
             assertThat(context).hasNotFailed().hasSingleBean(RestClient.class);
             RestClient.Builder builder = context.getBean("ocrRestClientBuilder", RestClient.Builder.class);
             MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-            server.expect(requestTo("http://localhost:8081/api/v1/ocr"))
+            server.expect(requestTo("http://localhost:8001/api/v1/ocr"))
                     .andExpect(headerDoesNotExist("X-Internal-Api-Key"))
                     .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
             builder.build().post().uri("/api/v1/ocr").retrieve().toBodilessEntity();
