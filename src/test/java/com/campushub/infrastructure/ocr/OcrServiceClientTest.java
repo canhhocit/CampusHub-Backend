@@ -770,7 +770,7 @@ class OcrServiceClientTest {
         @DisplayName("OcrProperties maintains safe defaults and supports custom threshold")
         void testOcrProperties() {
             OcrProperties props = new OcrProperties();
-            assertEquals("http://localhost:8081", props.getBaseUrl());
+            assertEquals("http://localhost:8001", props.getBaseUrl());
             assertEquals(2000, props.getConnectTimeoutMs());
             assertEquals(8000, props.getReadTimeoutMs());
             assertEquals(0.363, props.getFaceMatchThreshold());
