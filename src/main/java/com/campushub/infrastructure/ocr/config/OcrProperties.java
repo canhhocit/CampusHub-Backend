@@ -13,7 +13,7 @@ public class OcrProperties {
      * Base URL of the Python OCR & Biometrics service.
      * Default: http://localhost:8081
      */
-    private String baseUrl = "http://localhost:8081";
+    private String baseUrl = "http://localhost:8001";
 
     /**
      * Connection timeout in milliseconds.
