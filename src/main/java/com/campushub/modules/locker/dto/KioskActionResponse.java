@@ -18,7 +18,8 @@ public class KioskActionResponse {
     private String message;
     private String timestamp;
 
-    public KioskActionResponse() {}
+    public KioskActionResponse() {
+    }
 
     public boolean isSuccess() {
         return success;

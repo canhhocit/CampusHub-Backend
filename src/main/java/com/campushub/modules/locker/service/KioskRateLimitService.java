@@ -29,8 +29,7 @@ public class KioskRateLimitService {
     public KioskRateLimitService(
             RedisResilientService redisService,
             @Value("${app.kiosk.max-failed-attempts:5}") int maxFailedAttempts,
-            @Value("${app.kiosk.lockout-duration-minutes:10}") int lockoutDurationMinutes
-    ) {
+            @Value("${app.kiosk.lockout-duration-minutes:10}") int lockoutDurationMinutes) {
         this.redisService = redisService;
         this.maxFailedAttempts = maxFailedAttempts;
         this.lockoutDurationMinutes = lockoutDurationMinutes;
@@ -47,10 +46,12 @@ public class KioskRateLimitService {
                         log.warn("Kiosk client rate-limited on locker #{} ({} failed attempts >= max {})",
                                 lockerId, attempts, maxFailedAttempts);
                         throw new AppException(ErrorCode.KIOSK_RATE_LIMIT_EXCEEDED,
-                                String.format("Bạn đã nhập sai mã PIN quá %d lần. Phiên thử tại trạm tủ tạm khóa trong %d phút để bảo vệ tài sản.",
+                                String.format(
+                                        "Bạn đã nhập sai mã PIN quá %d lần. Phiên thử tại trạm tủ tạm khóa trong %d phút để bảo vệ tài sản.",
                                         maxFailedAttempts, lockoutDurationMinutes));
                     }
-                } catch (NumberFormatException ignored) {}
+                } catch (NumberFormatException ignored) {
+                }
             }
         }
 
@@ -64,10 +65,12 @@ public class KioskRateLimitService {
                         log.warn("Client IP {} is rate-limited at kiosk ({} failed attempts >= max {})",
                                 clientIp, attempts, maxFailedAttempts);
                         throw new AppException(ErrorCode.KIOSK_RATE_LIMIT_EXCEEDED,
-                                String.format("Địa chỉ mạng của bạn đã nhập sai mã PIN quá %d lần. Vui lòng thử lại sau %d phút.",
+                                String.format(
+                                        "Địa chỉ mạng của bạn đã nhập sai mã PIN quá %d lần. Vui lòng thử lại sau %d phút.",
                                         maxFailedAttempts, lockoutDurationMinutes));
                     }
-                } catch (NumberFormatException ignored) {}
+                } catch (NumberFormatException ignored) {
+                }
             }
         }
     }
@@ -96,7 +99,8 @@ public class KioskRateLimitService {
     }
 
     private String buildLockerScopeKey(Long lockerId, String clientIp) {
-        if (lockerId == null) return null;
+        if (lockerId == null)
+            return null;
         String normalizedIp = (clientIp != null && !clientIp.isBlank()) ? clientIp.trim() : "local";
         return KEY_PREFIX_LOCKER_CLIENT + lockerId + ":" + normalizedIp;
     }
