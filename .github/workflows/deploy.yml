@@ -13,14 +13,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # ============================================================================
+  # Active target: Nodaroo Cloud VPS (Native Java 17 + Supervisord)
+  # ============================================================================
   deploy:
-    name: Build & Deploy on Server
+    name: Build & Deploy on Nodaroo VPS
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       !contains(github.event.workflow_run.head_commit.message, '[skip cd]'))
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, nodaroo]
 
     steps:
       - name: Pull latest code
@@ -30,24 +33,60 @@ jobs:
           git -C CampusHub-Backend checkout -f main
           git -C CampusHub-Backend reset --hard origin/main
 
-      - name: Build & restart backend
+      - name: Build JAR & restart backend
         run: |
-          cd /opt/campushub
-          docker compose build backend
-          docker compose up -d backend
+          cd /opt/campushub/CampusHub-Backend
+          mvn -B package -DskipTests
+          supervisorctl restart campushub-backend
 
       - name: Health check
         run: |
-          cd /opt/campushub
           for i in $(seq 1 24); do
-            if docker compose exec -T backend wget -qO- http://localhost:8080/api/v1/ping | grep -qi "pong"; then
-              echo "Backend healthy via container"
-              curl -sf http://localhost/api/v1/ping | grep -qi "pong"
-              echo "Backend healthy via nginx"
+            if curl -sf http://127.0.0.1:8080/api/v1/ping | grep -qi "pong"; then
+              echo "Backend healthy on :8080"
+              curl -sf http://127.0.0.1:8088/api/v1/ping | grep -qi "pong"
+              echo "Backend healthy via nginx :8088"
               exit 0
             fi
             echo "Waiting for backend... ($i/24)"
             sleep 5
           done
-          docker compose logs --tail=50 backend
+          tail -n 50 /var/log/campushub/backend.err.log /var/log/campushub/backend.out.log
           exit 1
+
+  # ============================================================================
+  # Backup target: VirtualBox Ubuntu VM (Docker Compose) — tạm comment lại
+  # Để chuyển lại VirtualBox: comment job `deploy` ở trên và bỏ comment khối dưới
+  # ============================================================================
+  # deploy-virtualbox:
+  #   name: Build & Deploy on VirtualBox Server
+  #   if: >-
+  #     github.event_name == 'workflow_dispatch' ||
+  #     (github.event.workflow_run.conclusion == 'success' &&
+  #     github.event.workflow_run.event == 'push' &&
+  #     !contains(github.event.workflow_run.head_commit.message, '[skip cd]'))
+  #   runs-on: [self-hosted, linux, x64]
+  #   steps:
+  #     - name: Pull latest code
+  #       run: |
+  #         cd /opt/campushub
+  #         git -C CampusHub-Backend fetch origin main
+  #         git -C CampusHub-Backend checkout -f main
+  #         git -C CampusHub-Backend reset --hard origin/main
+  #     - name: Build & restart backend
+  #       run: |
+  #         cd /opt/campushub
+  #         docker compose build backend
+  #         docker compose up -d backend
+  #     - name: Health check
+  #       run: |
+  #         cd /opt/campushub
+  #         for i in $(seq 1 24); do
+  #           if docker compose exec -T backend wget -qO- http://localhost:8080/api/v1/ping | grep -qi "pong"; then
+  #             curl -sf http://localhost/api/v1/ping | grep -qi "pong"
+  #             exit 0
+  #           fi
+  #           sleep 5
+  #         done
+  #         docker compose logs --tail=50 backend
+  #         exit 1
