@@ -116,6 +116,21 @@ public class KioskController {
         return ResponseEntity.ok(kioskService.cancelSession(lockerId, sessionToken));
     }
 
+    @GetMapping("/lockers/{lockerId}/device/commands")
+    @Operation(summary = "Thiết bị phần cứng ESP32 polling nhận lệnh mở/hủy ngăn từ Webapp")
+    public ResponseEntity<KioskDeviceCommandResponse> pollDeviceCommand(@PathVariable Long lockerId) {
+        return ResponseEntity.ok(kioskService.pollDeviceCommand(lockerId));
+    }
+
+    @GetMapping("/lockers/{lockerId}/sessions/{sessionToken}/status")
+    @Operation(summary = "Kiểm tra trạng thái phiên mở tủ (để Webapp đồng bộ khi phần cứng xác nhận)")
+    public ResponseEntity<KioskSessionStatusResponse> getSessionStatus(
+            @PathVariable Long lockerId,
+            @PathVariable String sessionToken
+    ) {
+        return ResponseEntity.ok(kioskService.getSessionStatus(lockerId, sessionToken));
+    }
+
     private String extractClientIp(HttpServletRequest request) {
         if (request == null) return null;
         String xf = request.getHeader("X-Forwarded-For");

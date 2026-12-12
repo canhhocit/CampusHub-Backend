@@ -9,8 +9,10 @@ import com.campushub.modules.audit.entity.AuditEntityType;
 import com.campushub.modules.audit.service.AuditService;
 import com.campushub.modules.locker.dto.KioskActionResponse;
 import com.campushub.modules.locker.dto.KioskDepositRequest;
+import com.campushub.modules.locker.dto.KioskDeviceCommandResponse;
 import com.campushub.modules.locker.dto.KioskPickupRequest;
 import com.campushub.modules.locker.dto.KioskSessionConfirmRequest;
+import com.campushub.modules.locker.dto.KioskSessionStatusResponse;
 import com.campushub.modules.locker.entity.Compartment;
 import com.campushub.modules.locker.entity.CompartmentStatus;
 import com.campushub.modules.locker.entity.Locker;
@@ -50,6 +52,8 @@ public class KioskService {
 
     private static final Logger log = LoggerFactory.getLogger(KioskService.class);
     private static final String SESSION_KEY_PREFIX = "kiosk:session:";
+    private static final String DEVICE_CMD_KEY_PREFIX = "kiosk:device:cmd:";
+    private static final String SESSION_RESULT_KEY_PREFIX = "kiosk:session:result:";
     private static final Duration SESSION_TTL = Duration.ofMinutes(2);
 
     private final LockerRepository lockerRepository;
@@ -153,6 +157,7 @@ public class KioskService {
 
         String actionType = match.isReturnPickup() ? "RETURN_PICKUP" : "BUYER_PICKUP";
         String token = createSession(lockerId, match.order().getId(), actionType, match.compartment().getId());
+        enqueueDeviceCommand(lockerId, "OPEN_COMPARTMENT", match.compartment(), match.order(), actionType, token);
 
         KioskActionResponse response = buildBaseResponse(locker, match.order(), match.compartment(), actionType);
         response.setDoorState("OPEN");
@@ -177,6 +182,7 @@ public class KioskService {
 
         String actionType = match.isReturnDeposit() ? "RETURN_DEPOSIT" : "SELLER_DEPOSIT";
         String token = createSession(lockerId, match.order().getId(), actionType, match.compartment().getId());
+        enqueueDeviceCommand(lockerId, "OPEN_COMPARTMENT", match.compartment(), match.order(), actionType, token);
 
         KioskActionResponse response = buildBaseResponse(locker, match.order(), match.compartment(), actionType);
         response.setDoorState("OPEN");
@@ -228,6 +234,7 @@ public class KioskService {
         }
 
         response.setSensorItemDetected(sensorDetected);
+        saveSessionResult(sessionToken, "COMPLETED", response);
         deleteSession(sessionToken);
         return response;
     }
@@ -252,6 +259,7 @@ public class KioskService {
 
         // Refresh session TTL
         saveSession(sessionToken, session);
+        enqueueDeviceCommand(lockerId, "OPEN_COMPARTMENT", compartment, order, session.actionType(), sessionToken);
 
         KioskActionResponse response = buildBaseResponse(locker, order, compartment, session.actionType());
         response.setDoorState("OPEN");
@@ -289,6 +297,10 @@ public class KioskService {
         response.setDoorState("CLOSED");
         response.setMessage("Đã hủy phiên thao tác tủ an toàn. Trạng thái đơn hàng được giữ nguyên.");
         response.setTimestamp(Instant.now().toString());
+        saveSessionResult(sessionToken, "CANCELLED", response);
+        if (compartment != null && order != null) {
+            enqueueDeviceCommand(lockerId, "CANCEL_SESSION", compartment, order, session.actionType(), sessionToken);
+        }
         return response;
     }
 
@@ -366,6 +378,22 @@ public class KioskService {
 
         String orderNum = rawOrderNumber.trim();
         Order order = orderRepository.findByOrderNumber(orderNum).orElse(null);
+
+        if (order == null && orderNum.matches("^\\d{4,13}$")) {
+            List<Order> pendingDeposits = orderRepository.findByLockerIdAndStatusIn(
+                    lockerId,
+                    List.of(OrderStatus.AWAITING_DEPOSIT, OrderStatus.AWAITING_RETURN_DEPOSIT)
+            );
+            List<Order> suffixMatches = pendingDeposits.stream()
+                    .filter(o -> o.getOrderNumber() != null && o.getOrderNumber().contains(orderNum))
+                    .toList();
+            if (suffixMatches.size() == 1) {
+                order = suffixMatches.get(0);
+            } else if (suffixMatches.size() > 1) {
+                throw new AppException(ErrorCode.INVALID_ORDER_STATUS,
+                        "Có nhiều hơn 1 đơn hàng khớp với dãy số '" + orderNum + "'. Vui lòng nhập thêm chữ số hoặc thao tác trên Webapp.");
+            }
+        }
 
         if (order == null) {
             kioskRateLimitService.recordFailedAttempt(lockerId, clientIp);
@@ -654,5 +682,134 @@ public class KioskService {
 
     private void deleteSession(String token) {
         redisResilientService.delete(SESSION_KEY_PREFIX + token);
+    }
+
+    // =========================================================================
+    // HARDWARE DEVICE POLLING & WEBAPP SESSION SYNC
+    // =========================================================================
+
+    public KioskDeviceCommandResponse pollDeviceCommand(Long lockerId) {
+        getLockerOrThrow(lockerId);
+        String key = DEVICE_CMD_KEY_PREFIX + lockerId;
+        String raw = redisResilientService.get(key);
+        KioskDeviceCommandResponse response = new KioskDeviceCommandResponse();
+        response.setLockerId(lockerId);
+        response.setTimestamp(Instant.now().toString());
+
+        if (raw == null || raw.isBlank()) {
+            response.setHasCommand(false);
+            return response;
+        }
+
+        redisResilientService.delete(key);
+        String[] parts = raw.split("\\|", -1);
+        if (parts.length < 8) {
+            response.setHasCommand(false);
+            return response;
+        }
+
+        response.setHasCommand(true);
+        response.setCommandId(parts[0]);
+        response.setCommandType(parts[1]);
+        response.setCompartmentId(parseLongOrNull(parts[2]));
+        response.setCompartmentCode(parts[3]);
+        response.setActionType(parts[4]);
+        response.setSessionToken(parts[5]);
+        response.setOrderNumber(parts[6]);
+        response.setProductTitle(parts[7]);
+        return response;
+    }
+
+    public KioskSessionStatusResponse getSessionStatus(Long lockerId, String sessionToken) {
+        KioskSessionStatusResponse response = new KioskSessionStatusResponse();
+        response.setSessionToken(sessionToken);
+        response.setLockerId(lockerId);
+        response.setTimestamp(Instant.now().toString());
+
+        if (sessionToken == null || sessionToken.isBlank()) {
+            response.setState("EXPIRED");
+            return response;
+        }
+
+        String activeRaw = redisResilientService.get(SESSION_KEY_PREFIX + sessionToken);
+        if (activeRaw != null && !activeRaw.isBlank()) {
+            String[] parts = activeRaw.split("\\|", -1);
+            if (parts.length == 4 && String.valueOf(lockerId).equals(parts[0])) {
+                response.setState("ACTIVE");
+                response.setActionType(parts[2]);
+                response.setCompartmentId(parseLongOrNull(parts[3]));
+                return response;
+            }
+        }
+
+        String resultRaw = redisResilientService.get(SESSION_RESULT_KEY_PREFIX + sessionToken);
+        if (resultRaw != null && !resultRaw.isBlank()) {
+            String[] parts = resultRaw.split("\\|", -1);
+            if (parts.length >= 10 && String.valueOf(lockerId).equals(parts[2])) {
+                response.setState(parts[0]);
+                response.setActionType(parts[1]);
+                response.setCompartmentId(parseLongOrNull(parts[3]));
+                response.setCompartmentCode(parts[4]);
+                response.setOrderNumber(parts[5]);
+                response.setOrderStatus(parts[6]);
+                response.setProductTitle(parts[7]);
+                response.setSensorItemDetected("true".equalsIgnoreCase(parts[8]));
+                response.setMessage(parts[9]);
+                return response;
+            }
+        }
+
+        response.setState("EXPIRED");
+        return response;
+    }
+
+    private void enqueueDeviceCommand(Long lockerId, String commandType, Compartment compartment,
+                                      Order order, String actionType, String sessionToken) {
+        String commandId = UUID.randomUUID().toString();
+        String productTitle = (order.getProduct() != null && order.getProduct().getTitle() != null)
+                ? sanitizePipe(order.getProduct().getTitle())
+                : sanitizePipe(order.getOrderNumber());
+        String serialized = String.join("|",
+                commandId,
+                sanitizePipe(commandType),
+                String.valueOf(compartment.getId()),
+                sanitizePipe(compartment.getCode()),
+                sanitizePipe(actionType),
+                sanitizePipe(sessionToken),
+                sanitizePipe(order.getOrderNumber()),
+                productTitle
+        );
+        redisResilientService.set(DEVICE_CMD_KEY_PREFIX + lockerId, serialized, SESSION_TTL);
+    }
+
+    private void saveSessionResult(String sessionToken, String state, KioskActionResponse actionResponse) {
+        String serialized = String.join("|",
+                sanitizePipe(state),
+                sanitizePipe(actionResponse.getActionType()),
+                String.valueOf(actionResponse.getLockerId()),
+                String.valueOf(actionResponse.getCompartmentId()),
+                sanitizePipe(actionResponse.getCompartmentCode()),
+                sanitizePipe(actionResponse.getOrderNumber()),
+                sanitizePipe(actionResponse.getOrderStatus()),
+                sanitizePipe(actionResponse.getProductTitle()),
+                String.valueOf(Boolean.TRUE.equals(actionResponse.getSensorItemDetected())),
+                sanitizePipe(actionResponse.getMessage())
+        );
+        redisResilientService.set(SESSION_RESULT_KEY_PREFIX + sessionToken, serialized, SESSION_TTL);
+    }
+
+    private String sanitizePipe(String value) {
+        return value == null ? "" : value.replace("|", " ").replace("\n", " ").replace("\r", " ");
+    }
+
+    private Long parseLongOrNull(String value) {
+        if (value == null || value.isBlank() || "null".equals(value)) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 }
