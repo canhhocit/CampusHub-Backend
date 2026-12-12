@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "413138a8-6fad-43ac-8339-f08843b19487",
+  "status": "current",
+  "command": "deliver",
+  "type": "explainer",
+  "input": "D:\\code\\DA2\\.archify\\explainer-campushub\\candidate.archify.md",
+  "output": "D:\\code\\DA2\\sourcecode\\CampusHub-Backend\\srs\\03-archify-tai-lieu-tuong-tac.html",
+  "specification": {
+    "sha256": "919f1d0e9a482d862113955c1183b40210851dc156dfb2f8b7f7bf8e51ee3ac8",
+    "bytes": 7643
+  },
+  "artifact": {
+    "sha256": "171e8e87c5ed5c738875a2255fc4eed30811c5a461714ec90913cfc26bdd8ba7",
+    "bytes": 1546775
+  },
+  "explainer": {
+    "preparedSha256": "87043689ca1338a8747155adcf64c396f82d2b428f782b0ba35f0f107019b82f",
+    "dependencies": [
+      {
+        "kind": "diagram-spec",
+        "id": "system-topology",
+        "inline": true,
+        "sha256": "b2018c0f710527f89728ca29888eab59f0df62107bd1cd5448385153f7f4016d",
+        "bytes": 2328
+      },
+      {
+        "kind": "diagram-spec",
+        "id": "handover-sequence",
+        "inline": true,
+        "sha256": "2e32c0007561b31e1754a10322e2181411e7c55e2fc018be0be3dc3bf143475d",
+        "bytes": 2001
+      },
+      {
+        "kind": "diagram-spec",
+        "id": "identity-workflow",
+        "inline": true,
+        "sha256": "eeb5f13cc954c5a94fcd29d3fcf2b527db2e46b647febc5bdceec1691d16500f",
+        "bytes": 1490
+      }
+    ]
+  }
+}
