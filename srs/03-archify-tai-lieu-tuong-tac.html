@@ -1,6 +1,7 @@
 <!doctype html>
-<html lang="en" data-style="clean" data-archify-artifact="explainer" data-artifact="campushub-overview" data-revision="6ca5dd34d1b5339c012d389cab40fe640e0908d26047d0f23fe658b745980725"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="description" content="CampusHub kết nối **Web App (React)** và **Máy chủ trung tâm (Spring Boot)** với **Dịch vụ AI (FastAPI OCR)**. Hệ thống còn điều khiển **Phần cứng Tủ đồ (ESP32)** để khép kín quy trình giao dịch sinh viên."><title>CampusHub: Kiến trúc 4 tầng &amp; Luồng giao nhận Tủ thông minh · Archify</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20400%20360%22%20fill%3D%22none%22%3E%3Cpath%20d%3D%22M151%2094%2081%20164C67%20178%2060%20191%2060%20212V248H97V212C97%20204%20100%20199%20106%20193L179%20120Z%22%20fill%3D%22%230856F5%22%2F%3E%3Cpath%20d%3D%22M238%20135C252%20132%20261%20126%20270%20116L321%20167C334%20180%20339%20194%20339%20213V248H303V213C303%20204%20300%20199%20294%20193Z%22%20fill%3D%22%231DBBB7%22%2F%3E%3Crect%20x%3D%22146%22%20y%3D%2216%22%20width%3D%22110%22%20height%3D%22104%22%20rx%3D%2230%22%20fill%3D%22%230856F5%22%2F%3E%3Crect%20x%3D%2218%22%20y%3D%22238%22%20width%3D%22110%22%20height%3D%22104%22%20rx%3D%2228%22%20fill%3D%22%230856F5%22%2F%3E%3Crect%20x%3D%22274%22%20y%3D%22238%22%20width%3D%22108%22%20height%3D%22104%22%20rx%3D%2228%22%20fill%3D%22%231DBBB7%22%2F%3E%3C%2Fsvg%3E"><style>/* Clear cards on a quiet page. The conclusion leads; structure carries the explanation; colour only means something. */
-:root{color-scheme:light;--paper:#f4f5f7;--panel:#fff;--surface:#fff;--sunk:#f6f7f9;--zebra:#f8f9fa;--ink:#111318;--secondary:#2c3038;--muted:#6a707c;--faint:#9aa0aa;--rule:#e5e7eb;--rule-strong:#d3d7dd;--accent:#2457d6;--accent-soft:#eaf0fd;--accent-ink:#1b46b4;--marker:#dbe6fd;--good:#13834b;--good-soft:#e8f5ee;--caution:#b26a00;--caution-soft:#fdf3e2;--bad:#c4321f;--bad-soft:#fcebe8;--violet:#6a4fc8;--violet-soft:#f0ecfb;--code:#f6f7f9;--badge:#111318;--badge-ink:#fff;--shadow:0 1px 2px rgb(16 24 40/.04),0 1px 3px rgb(16 24 40/.03);--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",sans-serif;--mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace}
+<html lang="en" data-style="clean" data-archify-artifact="explainer" data-artifact="campushub-overview" data-revision="6ca5dd34d1b5339c012d389cab40fe640e0908d26047d0f23fe658b745980725"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="description" content="CampusHub kết nối **Web App (React)** và **Máy chủ trung tâm (Spring Boot)** với **Dịch vụ AI (FastAPI OCR)**. Hệ thống còn điều khiển **Phần cứng Tủ đồ (ESP32)** để khép kín quy trình giao dịch sinh viên."><title>CampusHub: Kiến trúc 4 tầng &amp; Luồng giao nhận Tủ thông minh · Archify</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=Lora:ital,wght@0,400;0,500;1,400&family=Roboto+Mono:wght@400;500;600&display=swap" rel="stylesheet"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20400%20360%22%20fill%3D%22none%22%3E%3Cpath%20d%3D%22M151%2094%2081%20164C67%20178%2060%20191%2060%20212V248H97V212C97%20204%20100%20199%20106%20193L179%20120Z%22%20fill%3D%22%230856F5%22%2F%3E%3Cpath%20d%3D%22M238%20135C252%20132%20261%20126%20270%20116L321%20167C334%20180%20339%20194%20339%20213V248H303V213C303%20204%20300%20199%20294%20193Z%22%20fill%3D%22%231DBBB7%22%2F%3E%3Crect%20x%3D%22146%22%20y%3D%2216%22%20width%3D%22110%22%20height%3D%22104%22%20rx%3D%2230%22%20fill%3D%22%230856F5%22%2F%3E%3Crect%20x%3D%2218%22%20y%3D%22238%22%20width%3D%22110%22%20height%3D%22104%22%20rx%3D%2228%22%20fill%3D%22%230856F5%22%2F%3E%3Crect%20x%3D%22274%22%20y%3D%22238%22%20width%3D%22108%22%20height%3D%22104%22%20rx%3D%2228%22%20fill%3D%22%231DBBB7%22%2F%3E%3C%2Fsvg%3E"><style>/* Clear cards on a quiet page. The conclusion leads; structure carries the explanation; colour only means something. */
+:root{color-scheme:light;--paper:#f4f5f7;--panel:#fff;--surface:#fff;--sunk:#f6f7f9;--zebra:#f8f9fa;--ink:#111318;--secondary:#2c3038;--muted:#6a707c;--faint:#9aa0aa;--rule:#e5e7eb;--rule-strong:#d3d7dd;--accent:#2457d6;--accent-soft:#eaf0fd;--accent-ink:#1b46b4;--marker:#dbe6fd;--good:#13834b;--good-soft:#e8f5ee;--caution:#b26a00;--caution-soft:#fdf3e2;--bad:#c4321f;--bad-soft:#fcebe8;--violet:#6a4fc8;--violet-soft:#f0ecfb;--code:#f6f7f9;--badge:#111318;--badge-ink:#fff;--shadow:0 1px 2px rgb(16 24 40/.04),0 1px 3px rgb(16 24 40/.03);--sans:'Be Vietnam Pro',system-ui,sans-serif;--mono:'Roboto Mono',ui-monospace,monospace}
 :root[data-theme=dark]{color-scheme:dark;--paper:#0c0d10;--panel:#15171c;--surface:#15171c;--sunk:#1b1e24;--zebra:#191c21;--ink:#f1f3f6;--secondary:#cfd3da;--muted:#8d94a1;--faint:#5f6672;--rule:#262a31;--rule-strong:#343943;--accent:#7aa2ff;--accent-soft:#18223a;--accent-ink:#a3bfff;--marker:#24345c;--good:#5cc98d;--good-soft:#122a1e;--caution:#e9b04f;--caution-soft:#2e2412;--bad:#f2806f;--bad-soft:#331a17;--violet:#a994f5;--violet-soft:#221d36;--code:#1b1e24;--badge:#f1f3f6;--badge-ink:#111318;--shadow:0 1px 2px rgb(0 0 0/.35)}
 @media(prefers-color-scheme:dark){:root:not([data-theme]){color-scheme:dark;--paper:#0c0d10;--panel:#15171c;--surface:#15171c;--sunk:#1b1e24;--zebra:#191c21;--ink:#f1f3f6;--secondary:#cfd3da;--muted:#8d94a1;--faint:#5f6672;--rule:#262a31;--rule-strong:#343943;--accent:#7aa2ff;--accent-soft:#18223a;--accent-ink:#a3bfff;--marker:#24345c;--good:#5cc98d;--good-soft:#122a1e;--caution:#e9b04f;--caution-soft:#2e2412;--bad:#f2806f;--bad-soft:#331a17;--violet:#a994f5;--violet-soft:#221d36;--code:#1b1e24;--badge:#f1f3f6;--badge-ink:#111318;--shadow:0 1px 2px rgb(0 0 0/.35)}}
 
@@ -435,7 +436,7 @@ dialog::backdrop{background:rgb(10 10 12/.55);backdrop-filter:blur(2px)}
 
 /* Styles. Clean is the default; editorial, product and swiss restyle the same structure. Each has a
    light palette and a screen-only dark palette, so print always uses the light one. */
-:root[data-style=editorial]{--paper:#f6f2ea;--panel:#fbf8f2;--surface:#fbf8f2;--sunk:#f1ece2;--zebra:#f3eee5;--code:#f1ece2;--ink:#1d1a16;--secondary:#3a352e;--muted:#7a7166;--faint:#a39a8e;--rule:#e4dccf;--rule-strong:#d4c9b8;--accent:#9c2f1f;--accent-soft:#f4e6df;--accent-ink:#86261a;--marker:#f0d9cf;--badge:#1d1a16;--badge-ink:#fbf8f2;--shadow:none;--serif:"Songti SC","Noto Serif SC","Source Han Serif SC",Georgia,"Times New Roman",serif}
+:root[data-style=editorial]{--paper:#f6f2ea;--panel:#fbf8f2;--surface:#fbf8f2;--sunk:#f1ece2;--zebra:#f3eee5;--code:#f1ece2;--ink:#1d1a16;--secondary:#3a352e;--muted:#7a7166;--faint:#a39a8e;--rule:#e4dccf;--rule-strong:#d4c9b8;--accent:#9c2f1f;--accent-soft:#f4e6df;--accent-ink:#86261a;--marker:#f0d9cf;--badge:#1d1a16;--badge-ink:#fbf8f2;--shadow:none;--serif:'Lora',Georgia,serif}
 :root[data-style=product]{--paper:#f3f4f8;--panel:#fff;--surface:#fff;--sunk:#f5f6fb;--zebra:#f7f8fc;--code:#f5f6fb;--ink:#0b0d12;--secondary:#272b35;--muted:#626a7b;--faint:#99a0ae;--rule:#e7e9f0;--rule-strong:#d7dbe6;--accent:#5b4bf5;--accent-soft:#f1efff;--accent-ink:#4a3be0;--marker:#e4e0ff;--badge:#5b4bf5;--badge-ink:#fff;--shadow:0 1px 2px rgb(16 24 40/.04),0 8px 24px rgb(16 24 40/.06)}
 :root[data-style=swiss]{--control-border:#d4d4d4;--paper:#fff;--panel:#fff;--surface:#fff;--sunk:#f4f4f4;--zebra:#f7f7f7;--code:#f4f4f4;--ink:#000;--secondary:#1f1f1f;--muted:#6b6b6b;--faint:#a0a0a0;--rule:#e6e6e6;--rule-strong:#000;--accent:#ff4f00;--accent-soft:#fff0e8;--accent-ink:#d94300;--marker:#ffe0cf;--badge:#000;--badge-ink:#fff;--shadow:none}
 @media screen{
@@ -475,7 +476,7 @@ dialog::backdrop{background:rgb(10 10 12/.55);backdrop-filter:blur(2px)}
 [data-style=product] .callout{border-radius:12px}
 [data-style=product] .scope-chip{border-radius:8px}
 /* Swiss: black rules, large numbers, one signal colour. */
-[data-style=swiss] body{font-family:"Helvetica Neue","PingFang SC",Arial,sans-serif}
+[data-style=swiss] body{font-family:var(--sans)}
 [data-style=swiss] h1{font-size:34px;font-weight:800;letter-spacing:-.03em;line-height:1.2}
 [data-style=swiss] .masthead{border-bottom:4px solid var(--ink);padding-bottom:18px;margin-bottom:24px}
 [data-style=swiss] .board{column-gap:24px}
@@ -841,7 +842,7 @@ a{color:inherit}
       line-height: 1.25;
       letter-spacing: -0.015em;
     }.preview-system-topology[data-preset="editorial"] h1{
-      font-family: Georgia, 'Times New Roman', 'Songti SC', STSong, serif;
+      font-family: 'Lora', Georgia, serif;
       letter-spacing: -0.02em;
     }.preview-system-topology[data-preset="editorial"] h1{ font-size: 1.72rem; font-weight: 600; }.preview-system-topology:not([data-motion-capable="true"]) svg[data-animation="trace"] [data-animate]{
       animation: none !important;
@@ -852,7 +853,7 @@ a{color:inherit}
     }.preview-system-topology[data-motion="still"] svg [data-node-id],.preview-system-topology[data-motion="still"] svg [data-edge-from],.preview-system-topology[data-motion="still"] svg [data-detail],.preview-system-topology[data-motion="still"] svg [data-detail-anchor],.preview-system-topology[data-motion="still"] svg [data-legend-hit],.preview-system-topology[data-motion="still"] svg{
       transition: none !important;
     }.preview-system-topology svg{
-      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace;
+      font-family: 'Roboto Mono', ui-monospace, monospace;
       width: 100%;
       min-width: min(900px, 100%);
       display: block;
@@ -1796,7 +1797,7 @@ a{color:inherit}
       line-height: 1.25;
       letter-spacing: -0.015em;
     }.preview-handover-sequence[data-preset="editorial"] h1{
-      font-family: Georgia, 'Times New Roman', 'Songti SC', STSong, serif;
+      font-family: 'Lora', Georgia, serif;
       letter-spacing: -0.02em;
     }.preview-handover-sequence[data-preset="editorial"] h1{ font-size: 1.72rem; font-weight: 600; }.preview-handover-sequence:not([data-motion-capable="true"]) svg[data-animation="trace"] [data-animate]{
       animation: none !important;
@@ -1807,7 +1808,7 @@ a{color:inherit}
     }.preview-handover-sequence[data-motion="still"] svg [data-node-id],.preview-handover-sequence[data-motion="still"] svg [data-edge-from],.preview-handover-sequence[data-motion="still"] svg [data-detail],.preview-handover-sequence[data-motion="still"] svg [data-detail-anchor],.preview-handover-sequence[data-motion="still"] svg [data-legend-hit],.preview-handover-sequence[data-motion="still"] svg{
       transition: none !important;
     }.preview-handover-sequence svg{
-      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace;
+      font-family: 'Roboto Mono', ui-monospace, monospace;
       width: 100%;
       min-width: min(900px, 100%);
       display: block;
@@ -2748,7 +2749,7 @@ a{color:inherit}
       line-height: 1.25;
       letter-spacing: -0.015em;
     }.preview-identity-workflow[data-preset="editorial"] h1{
-      font-family: Georgia, 'Times New Roman', 'Songti SC', STSong, serif;
+      font-family: 'Lora', Georgia, serif;
       letter-spacing: -0.02em;
     }.preview-identity-workflow[data-preset="editorial"] h1{ font-size: 1.72rem; font-weight: 600; }.preview-identity-workflow:not([data-motion-capable="true"]) svg[data-animation="trace"] [data-animate]{
       animation: none !important;
@@ -2759,7 +2760,7 @@ a{color:inherit}
     }.preview-identity-workflow[data-motion="still"] svg [data-node-id],.preview-identity-workflow[data-motion="still"] svg [data-edge-from],.preview-identity-workflow[data-motion="still"] svg [data-detail],.preview-identity-workflow[data-motion="still"] svg [data-detail-anchor],.preview-identity-workflow[data-motion="still"] svg [data-legend-hit],.preview-identity-workflow[data-motion="still"] svg{
       transition: none !important;
     }.preview-identity-workflow svg{
-      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace;
+      font-family: 'Roboto Mono', ui-monospace, monospace;
       width: 100%;
       min-width: min(900px, 100%);
       display: block;
