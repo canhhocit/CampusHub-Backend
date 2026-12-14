@@ -3,7 +3,10 @@ package com.campushub.modules.locker.service;
 import com.campushub.common.exception.AppException;
 import com.campushub.common.exception.ErrorCode;
 import com.campushub.common.security.AesEncryptionService;
+import com.campushub.infrastructure.mqtt.LockerMqttGateway;
 import com.campushub.infrastructure.redis.RedisResilientService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.campushub.modules.audit.entity.AuditAction;
 import com.campushub.modules.audit.entity.AuditEntityType;
 import com.campushub.modules.audit.service.AuditService;
@@ -69,6 +72,9 @@ public class KioskService {
     private final KioskRateLimitService kioskRateLimitService;
     private final RedisResilientService redisResilientService;
     private final SecureRandom secureRandom = new SecureRandom();
+    private LockerTelemetryService lockerTelemetryService;
+    private LockerMqttGateway lockerMqttGateway;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -100,6 +106,16 @@ public class KioskService {
         this.auditService = auditService;
         this.kioskRateLimitService = kioskRateLimitService;
         this.redisResilientService = redisResilientService;
+    }
+
+    @Autowired(required = false)
+    public void setLockerTelemetryService(LockerTelemetryService lockerTelemetryService) {
+        this.lockerTelemetryService = lockerTelemetryService;
+    }
+
+    @Autowired(required = false)
+    public void setLockerMqttGateway(LockerMqttGateway lockerMqttGateway) {
+        this.lockerMqttGateway = lockerMqttGateway;
     }
 
     private record PickupMatch(Order order, Compartment compartment, boolean isReturnPickup) {}
@@ -227,9 +243,29 @@ public class KioskService {
         KioskActionResponse response;
         if (isDeposit) {
             boolean isReturnDeposit = "RETURN_DEPOSIT".equals(session.actionType());
+            if (request != null && request.getWeightKg() != null) {
+                if (isReturnDeposit) {
+                    order.setReturnWeightKg(request.getWeightKg());
+                    if (lockerTelemetryService != null) {
+                        lockerTelemetryService.evaluateWeightAnomaly(
+                                order, locker, compartment, order.getDepositWeightKg(), request.getWeightKg(), "RETURN_DEPOSIT");
+                    }
+                } else {
+                    order.setDepositWeightKg(request.getWeightKg());
+                }
+                orderRepository.save(order);
+            }
             response = finalizeDeposit(locker, order, compartment, isReturnDeposit);
         } else {
             boolean isReturnPickup = "RETURN_PICKUP".equals(session.actionType());
+            if (request != null && request.getInitialWeightKg() != null) {
+                order.setPickupWeightKg(request.getInitialWeightKg());
+                if (!isReturnPickup && lockerTelemetryService != null) {
+                    lockerTelemetryService.evaluateWeightAnomaly(
+                            order, locker, compartment, order.getDepositWeightKg(), request.getInitialWeightKg(), "BUYER_PICKUP");
+                }
+                orderRepository.save(order);
+            }
             response = finalizePickup(locker, order, compartment, isReturnPickup);
         }
 
@@ -780,6 +816,23 @@ public class KioskService {
                 productTitle
         );
         redisResilientService.set(DEVICE_CMD_KEY_PREFIX + lockerId, serialized, SESSION_TTL);
+        if (lockerMqttGateway != null && lockerMqttGateway.isConnected()) {
+            try {
+                java.util.Map<String, Object> cmdPayload = new java.util.LinkedHashMap<>();
+                cmdPayload.put("commandId", commandId);
+                cmdPayload.put("commandType", commandType);
+                cmdPayload.put("compartmentId", compartment.getId());
+                cmdPayload.put("compartmentCode", compartment.getCode());
+                cmdPayload.put("actionType", actionType);
+                cmdPayload.put("sessionToken", sessionToken);
+                cmdPayload.put("orderNumber", order.getOrderNumber());
+                cmdPayload.put("productTitle", productTitle);
+                cmdPayload.put("epochSec", Instant.now().getEpochSecond());
+                lockerMqttGateway.publishCommand(lockerId, objectMapper.writeValueAsString(cmdPayload));
+            } catch (Exception ex) {
+                log.warn("MQTT publishCommand skipped for locker {}: {}", lockerId, ex.getMessage());
+            }
+        }
     }
 
     private void saveSessionResult(String sessionToken, String state, KioskActionResponse actionResponse) {

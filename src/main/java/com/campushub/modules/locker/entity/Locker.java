@@ -28,6 +28,18 @@ public class Locker extends BaseEntity {
     @Column(name = "longitude")
     private Double longitude;
 
+    @Column(name = "device_secret_encrypted", length = 512)
+    private String deviceSecretEncrypted;
+
+    @Column(name = "mqtt_online", nullable = false)
+    private boolean mqttOnline = false;
+
+    @Column(name = "last_seen_at")
+    private java.time.LocalDateTime lastSeenAt;
+
+    @Column(name = "firmware_version", length = 50)
+    private String firmwareVersion;
+
     @OneToMany(mappedBy = "locker", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private List<Compartment> compartments = new ArrayList<>();
 
@@ -85,5 +97,37 @@ public class Locker extends BaseEntity {
 
     public void setCompartments(List<Compartment> compartments) {
         this.compartments = compartments;
+    }
+
+    public String getDeviceSecretEncrypted() {
+        return deviceSecretEncrypted;
+    }
+
+    public void setDeviceSecretEncrypted(String deviceSecretEncrypted) {
+        this.deviceSecretEncrypted = deviceSecretEncrypted;
+    }
+
+    public boolean isMqttOnline() {
+        return mqttOnline;
+    }
+
+    public void setMqttOnline(boolean mqttOnline) {
+        this.mqttOnline = mqttOnline;
+    }
+
+    public java.time.LocalDateTime getLastSeenAt() {
+        return lastSeenAt;
+    }
+
+    public void setLastSeenAt(java.time.LocalDateTime lastSeenAt) {
+        this.lastSeenAt = lastSeenAt;
+    }
+
+    public String getFirmwareVersion() {
+        return firmwareVersion;
+    }
+
+    public void setFirmwareVersion(String firmwareVersion) {
+        this.firmwareVersion = firmwareVersion;
     }
 }

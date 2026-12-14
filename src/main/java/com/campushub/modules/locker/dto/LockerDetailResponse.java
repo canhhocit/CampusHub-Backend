@@ -16,6 +16,10 @@ public class LockerDetailResponse {
     private LocalDateTime updatedAt;
     private CompartmentSummaryResponse compartmentSummary;
     private List<CompartmentResponse> compartments;
+    private boolean mqttOnline;
+    private LocalDateTime lastSeenAt;
+    private String firmwareVersion;
+    private boolean hasDeviceSecret;
 
     public Long getId() {
         return id;
@@ -103,5 +107,37 @@ public class LockerDetailResponse {
 
     public void setLongitude(Double longitude) {
         this.longitude = longitude;
+    }
+
+    public boolean isMqttOnline() {
+        return mqttOnline;
+    }
+
+    public void setMqttOnline(boolean mqttOnline) {
+        this.mqttOnline = mqttOnline;
+    }
+
+    public LocalDateTime getLastSeenAt() {
+        return lastSeenAt;
+    }
+
+    public void setLastSeenAt(LocalDateTime lastSeenAt) {
+        this.lastSeenAt = lastSeenAt;
+    }
+
+    public String getFirmwareVersion() {
+        return firmwareVersion;
+    }
+
+    public void setFirmwareVersion(String firmwareVersion) {
+        this.firmwareVersion = firmwareVersion;
+    }
+
+    public boolean isHasDeviceSecret() {
+        return hasDeviceSecret;
+    }
+
+    public void setHasDeviceSecret(boolean hasDeviceSecret) {
+        this.hasDeviceSecret = hasDeviceSecret;
     }
 }

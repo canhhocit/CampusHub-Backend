@@ -99,6 +99,14 @@ app:
     lockout-duration-minutes: ${KIOSK_LOCKOUT_MINUTES:10}
   google:
     client-id: ${GOOGLE_CLIENT_ID:}
+  mqtt:
+    enabled: ${MQTT_ENABLED:false}
+    broker-url: ${MQTT_BROKER_URL:tcp://mosquitto:1883}
+    username: ${MQTT_USERNAME:campushub-backend}
+    password: ${MQTT_PASSWORD:}
+    client-id: ${MQTT_CLIENT_ID:campushub-backend}
+    topic-prefix: ${MQTT_TOPIC_PREFIX:campushub/lockers}
+    ca-cert-path: ${MQTT_CA_CERT_PATH:}
 
 
 

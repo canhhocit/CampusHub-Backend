@@ -135,6 +135,21 @@ public class Order extends BaseEntity {
     @Column(name = "rejection_reason")
     private String rejectionReason;
 
+    @Column(name = "deposit_weight_kg")
+    private Double depositWeightKg;
+
+    @Column(name = "pickup_weight_kg")
+    private Double pickupWeightKg;
+
+    @Column(name = "return_weight_kg")
+    private Double returnWeightKg;
+
+    @Column(name = "weight_anomaly_flagged", nullable = false)
+    private boolean weightAnomalyFlagged = false;
+
+    @Column(name = "weight_anomaly_reason", length = 500)
+    private String weightAnomalyReason;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version = 0L;
@@ -446,5 +461,45 @@ public class Order extends BaseEntity {
     public BigDecimal getTotalAmount() {
         return (priceSnapshot != null ? priceSnapshot : BigDecimal.ZERO)
                 .add(depositAmount != null ? depositAmount : BigDecimal.ZERO);
+    }
+
+    public Double getDepositWeightKg() {
+        return depositWeightKg;
+    }
+
+    public void setDepositWeightKg(Double depositWeightKg) {
+        this.depositWeightKg = depositWeightKg;
+    }
+
+    public Double getPickupWeightKg() {
+        return pickupWeightKg;
+    }
+
+    public void setPickupWeightKg(Double pickupWeightKg) {
+        this.pickupWeightKg = pickupWeightKg;
+    }
+
+    public Double getReturnWeightKg() {
+        return returnWeightKg;
+    }
+
+    public void setReturnWeightKg(Double returnWeightKg) {
+        this.returnWeightKg = returnWeightKg;
+    }
+
+    public boolean isWeightAnomalyFlagged() {
+        return weightAnomalyFlagged;
+    }
+
+    public void setWeightAnomalyFlagged(boolean weightAnomalyFlagged) {
+        this.weightAnomalyFlagged = weightAnomalyFlagged;
+    }
+
+    public String getWeightAnomalyReason() {
+        return weightAnomalyReason;
+    }
+
+    public void setWeightAnomalyReason(String weightAnomalyReason) {
+        this.weightAnomalyReason = weightAnomalyReason;
     }
 }

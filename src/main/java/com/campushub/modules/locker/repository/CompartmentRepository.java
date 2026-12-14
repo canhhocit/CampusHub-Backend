@@ -15,6 +15,8 @@ public interface CompartmentRepository extends JpaRepository<Compartment, Long> 
 
     Optional<Compartment> findByIdAndLockerId(Long id, Long lockerId);
 
+    Optional<Compartment> findByLockerIdAndCode(Long lockerId, String code);
+
     long countByLockerId(Long lockerId);
 
     long countByLockerIdAndStatus(Long lockerId, CompartmentStatus status);

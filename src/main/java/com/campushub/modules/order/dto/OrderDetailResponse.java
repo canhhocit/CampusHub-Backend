@@ -14,6 +14,11 @@ public class OrderDetailResponse extends OrderResponse {
     private LocalDateTime returnDepositAt;
     private LocalDateTime returnPickedUpAt;
     private String pickupCode;
+    private Double depositWeightKg;
+    private Double pickupWeightKg;
+    private Double returnWeightKg;
+    private boolean weightAnomalyFlagged;
+    private String weightAnomalyReason;
 
     public LocalDateTime getPickupDeadline() {
         return pickupDeadline;
@@ -93,5 +98,45 @@ public class OrderDetailResponse extends OrderResponse {
 
     public void setPickupCode(String pickupCode) {
         this.pickupCode = pickupCode;
+    }
+
+    public Double getDepositWeightKg() {
+        return depositWeightKg;
+    }
+
+    public void setDepositWeightKg(Double depositWeightKg) {
+        this.depositWeightKg = depositWeightKg;
+    }
+
+    public Double getPickupWeightKg() {
+        return pickupWeightKg;
+    }
+
+    public void setPickupWeightKg(Double pickupWeightKg) {
+        this.pickupWeightKg = pickupWeightKg;
+    }
+
+    public Double getReturnWeightKg() {
+        return returnWeightKg;
+    }
+
+    public void setReturnWeightKg(Double returnWeightKg) {
+        this.returnWeightKg = returnWeightKg;
+    }
+
+    public boolean isWeightAnomalyFlagged() {
+        return weightAnomalyFlagged;
+    }
+
+    public void setWeightAnomalyFlagged(boolean weightAnomalyFlagged) {
+        this.weightAnomalyFlagged = weightAnomalyFlagged;
+    }
+
+    public String getWeightAnomalyReason() {
+        return weightAnomalyReason;
+    }
+
+    public void setWeightAnomalyReason(String weightAnomalyReason) {
+        this.weightAnomalyReason = weightAnomalyReason;
     }
 }

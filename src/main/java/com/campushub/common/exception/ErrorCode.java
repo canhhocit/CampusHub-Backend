@@ -105,7 +105,8 @@ public enum ErrorCode {
     OFFER_EXPIRED(HttpStatus.BAD_REQUEST, "Offer has expired"),
     OFFER_COUNTER_LIMIT_REACHED(HttpStatus.CONFLICT, "Maximum 2 counter-offers reached"),
     OFFER_INVALID_STATE(HttpStatus.CONFLICT, "Offer is not in a valid state for this action"),
-    OFFER_UNAUTHORIZED(HttpStatus.FORBIDDEN, "You are not authorized to perform this offer action");
+    OFFER_UNAUTHORIZED(HttpStatus.FORBIDDEN, "You are not authorized to perform this offer action"),
+    LOCKER_DEVICE_SECRET_NOT_CONFIGURED(HttpStatus.BAD_REQUEST, "Tủ chưa được cấu hình mã bảo mật thiết bị (device secret) để tạo mã Offline OTP");
 
     private final HttpStatus status;
     private final String message;

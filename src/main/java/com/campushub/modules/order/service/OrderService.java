@@ -258,6 +258,11 @@ public class OrderService {
         res.setCancelledAt(order.getCancelledAt());
         res.setRejectionReason(order.getRejectionReason());
         res.setVersion(order.getVersion());
+        res.setDepositWeightKg(order.getDepositWeightKg());
+        res.setPickupWeightKg(order.getPickupWeightKg());
+        res.setReturnWeightKg(order.getReturnWeightKg());
+        res.setWeightAnomalyFlagged(order.isWeightAnomalyFlagged());
+        res.setWeightAnomalyReason(order.getWeightAnomalyReason());
 
         // Security check: ONLY the buyer can see the pickup code on their active order
         if (order.getStatus() == OrderStatus.READY_FOR_PICKUP && order.getBuyer().getUsername().equals(username)) {

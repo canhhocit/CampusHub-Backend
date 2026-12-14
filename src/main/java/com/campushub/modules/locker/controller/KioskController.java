@@ -4,6 +4,7 @@ import com.campushub.modules.locker.dto.*;
 import com.campushub.modules.locker.entity.LockerStatus;
 import com.campushub.modules.locker.service.KioskService;
 import com.campushub.modules.locker.service.LockerService;
+import com.campushub.modules.locker.service.LockerTelemetryService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,10 +24,12 @@ public class KioskController {
 
     private final KioskService kioskService;
     private final LockerService lockerService;
+    private final LockerTelemetryService lockerTelemetryService;
 
-    public KioskController(KioskService kioskService, LockerService lockerService) {
+    public KioskController(KioskService kioskService, LockerService lockerService, LockerTelemetryService lockerTelemetryService) {
         this.kioskService = kioskService;
         this.lockerService = lockerService;
+        this.lockerTelemetryService = lockerTelemetryService;
     }
 
     @GetMapping("/lockers")
@@ -129,6 +132,24 @@ public class KioskController {
             @PathVariable String sessionToken
     ) {
         return ResponseEntity.ok(kioskService.getSessionStatus(lockerId, sessionToken));
+    }
+
+    @PostMapping("/lockers/{lockerId}/events/sync")
+    @Operation(summary = "HTTP fallback đồng bộ sự kiện tamper hoặc offline NVS từ ESP32")
+    public ResponseEntity<java.util.Map<String, Object>> syncDeviceEvents(
+            @PathVariable Long lockerId,
+            @RequestBody List<LockerEventSyncRequest> events
+    ) {
+        int processed = 0;
+        int duplicates = 0;
+        if (events != null) {
+            for (LockerEventSyncRequest event : events) {
+                String status = lockerTelemetryService.handleEvent(lockerId, event);
+                if ("PROCESSED".equals(status)) processed++;
+                else if ("DUPLICATE_IGNORED".equals(status)) duplicates++;
+            }
+        }
+        return ResponseEntity.ok(java.util.Map.of("processed", processed, "duplicates", duplicates));
     }
 
     private String extractClientIp(HttpServletRequest request) {

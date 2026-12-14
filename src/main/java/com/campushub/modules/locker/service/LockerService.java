@@ -59,6 +59,10 @@ public class LockerService {
         res.setTotalCompartments(compartmentRepository.countByLockerId(locker.getId()));
         res.setAvailableCompartments(compartmentRepository.countByLockerIdAndStatus(locker.getId(), CompartmentStatus.AVAILABLE));
         res.setOccupiedCompartments(compartmentRepository.countByLockerIdAndStatus(locker.getId(), CompartmentStatus.OCCUPIED));
+        res.setMqttOnline(locker.isMqttOnline());
+        res.setLastSeenAt(locker.getLastSeenAt());
+        res.setFirmwareVersion(locker.getFirmwareVersion());
+        res.setHasDeviceSecret(locker.getDeviceSecretEncrypted() != null && !locker.getDeviceSecretEncrypted().isBlank());
         return res;
     }
 
@@ -108,6 +112,10 @@ public class LockerService {
         res.setUpdatedAt(locker.getUpdatedAt());
         res.setCompartmentSummary(summary);
         res.setCompartments(compartmentResponses);
+        res.setMqttOnline(locker.isMqttOnline());
+        res.setLastSeenAt(locker.getLastSeenAt());
+        res.setFirmwareVersion(locker.getFirmwareVersion());
+        res.setHasDeviceSecret(locker.getDeviceSecretEncrypted() != null && !locker.getDeviceSecretEncrypted().isBlank());
         return res;
     }
 

@@ -3,6 +3,7 @@ package com.campushub.modules.locker.controller;
 import com.campushub.modules.locker.dto.*;
 import com.campushub.modules.locker.entity.LockerStatus;
 import com.campushub.modules.locker.service.LockerService;
+import com.campushub.modules.locker.service.OfflineOtpService;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
@@ -21,9 +22,11 @@ import java.util.List;
 public class LockerController {
 
     private final LockerService lockerService;
+    private final OfflineOtpService offlineOtpService;
 
-    public LockerController(LockerService lockerService) {
+    public LockerController(LockerService lockerService, OfflineOtpService offlineOtpService) {
         this.lockerService = lockerService;
+        this.offlineOtpService = offlineOtpService;
     }
 
     @GetMapping
@@ -102,5 +105,14 @@ public class LockerController {
             @PathVariable Long compartmentId,
             @Valid @RequestBody CompartmentStatusUpdateRequest request) {
         return ResponseEntity.ok(lockerService.updateCompartmentStatus(lockerId, compartmentId, request));
+    }
+
+    @PostMapping("/{lockerId}/device-secret/rotate")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<DeviceSecretRotateResponse> rotateDeviceSecret(
+            @PathVariable Long lockerId,
+            org.springframework.security.core.Authentication authentication) {
+        String admin = authentication != null ? authentication.getName() : "admin";
+        return ResponseEntity.ok(offlineOtpService.rotateDeviceSecret(lockerId, admin));
     }
 }

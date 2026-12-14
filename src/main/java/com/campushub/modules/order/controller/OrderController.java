@@ -1,5 +1,7 @@
 package com.campushub.modules.order.controller;
 
+import com.campushub.modules.locker.dto.OfflineOtpResponse;
+import com.campushub.modules.locker.service.OfflineOtpService;
 import com.campushub.modules.order.dto.*;
 import com.campushub.modules.order.service.OrderService;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -20,9 +22,11 @@ import java.util.Map;
 public class OrderController {
 
     private final OrderService orderService;
+    private final OfflineOtpService offlineOtpService;
 
-    public OrderController(OrderService orderService) {
+    public OrderController(OrderService orderService, OfflineOtpService offlineOtpService) {
         this.orderService = orderService;
+        this.offlineOtpService = offlineOtpService;
     }
 
     @PostMapping
@@ -148,5 +152,13 @@ public class OrderController {
     public ResponseEntity<OrderResponse> clearExpiredOrder(
             @PathVariable Long id) {
         return ResponseEntity.ok(orderService.adminClearExpiredOrder(id));
+    }
+
+    @PostMapping("/{id}/offline-otp")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<OfflineOtpResponse> generateOfflineOtp(
+            @PathVariable Long id,
+            Authentication authentication) {
+        return ResponseEntity.ok(offlineOtpService.generateOrderOfflineOtp(id, authentication.getName(), java.time.Instant.now()));
     }
 }
