@@ -131,17 +131,16 @@ public class PayOSService {
                 throw new RuntimeException("Lỗi khi kết nối cổng PayOS: " + e.getMessage(), e);
             }
         } else {
-            // Simulated VietQR response when credentials are not supplied yet
+            if (!isSimulationAllowed()) {
+                throw new AppException(ErrorCode.PAYMENT_FAILED, "Chưa cấu hình cổng thanh toán PayOS");
+            }
             log.info("Using simulated VietQR for order #{} (orderCode={})", order.getId(), orderCode);
             CreatePaymentLinkResponse mockResponse = new CreatePaymentLinkResponse();
             mockResponse.setOrderCode(orderCode);
             mockResponse.setAmount(amount);
             mockResponse.setDescription(desc);
             mockResponse.setPaymentLinkId("PAYOS-SIMULATED-" + orderCode);
-            // Dynamic standard VietQR demo link
-            String vietQrUrl = "https://img.vietqr.io/image/970422-0348782332-compact2.png?amount="
-                    + amount + "&addInfo=" + java.net.URLEncoder.encode(desc, java.nio.charset.StandardCharsets.UTF_8);
-            mockResponse.setQrCode(vietQrUrl);
+            mockResponse.setQrCode("CAMPUSHUB-DEMO-" + orderCode);
             mockResponse.setCheckoutUrl(orderReturnUrl + "?simulated_payos=true&orderCode=" + orderCode);
             return mockResponse;
         }

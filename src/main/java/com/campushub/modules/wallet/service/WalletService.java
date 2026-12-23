@@ -278,7 +278,7 @@ public class WalletService {
     private PayoutRequestResponse doRequestWithdrawal(User user, String username, WithdrawalRequestDto request) {
         BigDecimal minWithdrawal = systemSettingService.getMinWithdrawalAmount();
         BigDecimal amount = request.getAmount();
-        if (amount == null || amount.compareTo(minWithdrawal) < 0) {
+        if (amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > 0 || amount.compareTo(minWithdrawal) < 0) {
             throw new AppException(ErrorCode.INVALID_WITHDRAWAL_AMOUNT,
                     String.format("Số tiền rút tối thiểu là %,d VNĐ", minWithdrawal.longValue()));
         }
@@ -296,6 +296,16 @@ public class WalletService {
         Wallet wallet = walletRepository.findByUserIdWithLock(user.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
 
+        WalletTransaction refund = null;
+        if (request.getRefundTransactionId() != null) {
+            refund = walletTransactionRepository.findById(request.getRefundTransactionId())
+                    .orElseThrow(() -> new AppException(ErrorCode.INVALID_PAYOUT));
+            if (!wallet.getId().equals(refund.getWallet().getId()) || refund.getPayoutRequestId() != null
+                    || (refund.getType() != TransactionType.ORDER_REFUND && refund.getType() != TransactionType.DEPOSIT_REFUND)
+                    || amount.compareTo(refund.getAmount()) != 0) {
+                throw new AppException(ErrorCode.INVALID_PAYOUT);
+            }
+        }
         if (wallet.getBalance().compareTo(amount) < 0) {
             throw new AppException(ErrorCode.INSUFFICIENT_WALLET_BALANCE);
         }
@@ -314,6 +324,9 @@ public class WalletService {
         payout.setAccountName(bankAccount.getAccountName());
         payout.setStatus(PayoutStatus.PENDING);
         payout = payoutRequestRepository.save(payout);
+        if (refund != null) {
+            refund.setPayoutRequestId(payout.getId());
+        }
 
         WalletTransaction tx = new WalletTransaction();
         tx.setWallet(wallet);

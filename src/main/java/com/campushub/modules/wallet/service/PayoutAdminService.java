@@ -71,17 +71,25 @@ public class PayoutAdminService {
         PayoutRequest payout = payoutRequestRepository.findByIdWithLock(payoutRequestId)
                 .orElseThrow(() -> new AppException(ErrorCode.PAYOUT_REQUEST_NOT_FOUND));
 
-        if (payout.getStatus() == PayoutStatus.COMPLETED || payout.getStatus() == PayoutStatus.REJECTED) {
+        if (payout.getStatus() != PayoutStatus.PENDING) {
             throw new AppException(ErrorCode.PAYOUT_ALREADY_PROCESSED);
         }
 
+        if (request == null || request.getReferenceCode() == null || request.getReferenceCode().isBlank()
+                || request.getReferenceCode().trim().length() > 64) {
+            throw new AppException(ErrorCode.INVALID_PAYOUT, "Cần mã giao dịch hợp lệ");
+        }
+        return complete(payout, admin, request);
+    }
+
+    private PayoutRequestResponse complete(PayoutRequest payout, User admin, AdminPayoutActionRequest request) {
         Wallet wallet = walletRepository.findByUserIdWithLock(payout.getUser().getId())
                 .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
 
         BigDecimal currentFrozen = wallet.getFrozenBalance() != null ? wallet.getFrozenBalance() : BigDecimal.ZERO;
         BigDecimal newFrozen = currentFrozen.subtract(payout.getAmount());
         if (newFrozen.compareTo(BigDecimal.ZERO) < 0) {
-            newFrozen = BigDecimal.ZERO;
+            throw new IllegalStateException("Frozen balance below payout amount");
         }
         wallet.setFrozenBalance(newFrozen);
         walletRepository.save(wallet);
@@ -109,7 +117,7 @@ public class PayoutAdminService {
         );
 
         log.info("Admin {} approved payout request #{} (amount={} VND, ref={})",
-                adminUsername, payout.getId(), payout.getAmount(), payout.getReferenceCode());
+                admin.getUsername(), payout.getId(), payout.getAmount(), payout.getReferenceCode());
 
         return walletService.mapToPayoutResponse(payout);
     }
@@ -122,10 +130,14 @@ public class PayoutAdminService {
         PayoutRequest payout = payoutRequestRepository.findByIdWithLock(payoutRequestId)
                 .orElseThrow(() -> new AppException(ErrorCode.PAYOUT_REQUEST_NOT_FOUND));
 
-        if (payout.getStatus() == PayoutStatus.COMPLETED || payout.getStatus() == PayoutStatus.REJECTED) {
+        if (payout.getStatus() != PayoutStatus.PENDING) {
             throw new AppException(ErrorCode.PAYOUT_ALREADY_PROCESSED);
         }
 
+        return refund(payout, admin, request);
+    }
+
+    private PayoutRequestResponse refund(PayoutRequest payout, User admin, AdminPayoutActionRequest request) {
         Wallet wallet = walletRepository.findByUserIdWithLock(payout.getUser().getId())
                 .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
 
@@ -133,7 +145,7 @@ public class PayoutAdminService {
         BigDecimal currentFrozen = wallet.getFrozenBalance() != null ? wallet.getFrozenBalance() : BigDecimal.ZERO;
         BigDecimal newFrozen = currentFrozen.subtract(payout.getAmount());
         if (newFrozen.compareTo(BigDecimal.ZERO) < 0) {
-            newFrozen = BigDecimal.ZERO;
+            throw new IllegalStateException("Frozen balance below payout amount");
         }
         wallet.setFrozenBalance(newFrozen);
 
@@ -169,8 +181,44 @@ public class PayoutAdminService {
         );
 
         log.info("Admin {} rejected payout request #{} (amount={} VND, reason={})",
-                adminUsername, payout.getId(), payout.getAmount(), note);
+                admin.getUsername(), payout.getId(), payout.getAmount(), note);
 
         return walletService.mapToPayoutResponse(payout);
+    }
+
+    @Transactional
+    public PayoutRequestResponse queue(Long id, String username, AdminPayoutActionRequest request) {
+        PayoutRequest payout = payoutRequestRepository.findByIdWithLock(id)
+                .orElseThrow(() -> new AppException(ErrorCode.PAYOUT_REQUEST_NOT_FOUND));
+        if (payout.getStatus() != PayoutStatus.PENDING) {
+            throw new AppException(ErrorCode.PAYOUT_ALREADY_PROCESSED);
+        }
+        PayOsTransfers.validate(payout);
+        Wallet wallet = walletRepository.findByUserIdWithLock(payout.getUser().getId())
+                .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
+        if (wallet.getFrozenBalance().compareTo(payout.getAmount()) < 0) {
+            throw new AppException(ErrorCode.INSUFFICIENT_WALLET_BALANCE);
+        }
+        payout.setProcessedBy(userRepository.findByUsername(username)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND)));
+        payout.setReferenceCode("CH-" + java.util.UUID.randomUUID());
+        payout.setAdminNote(request == null ? null : request.getNote());
+        payout.setStatus(PayoutStatus.PROCESSING);
+        return walletService.mapToPayoutResponse(payout);
+    }
+
+    @Transactional
+    public void settle(Long id, String reference, boolean succeeded) {
+        PayoutRequest payout = payoutRequestRepository.findByIdWithLock(id).orElseThrow();
+        if (payout.getStatus() != PayoutStatus.PROCESSING || !reference.equals(payout.getReferenceCode())) {
+            return;
+        }
+        if (succeeded) {
+            complete(payout, payout.getProcessedBy(), null);
+        } else {
+            AdminPayoutActionRequest failure = new AdminPayoutActionRequest();
+            failure.setNote("PayOS xác nhận chuyển khoản không thành công");
+            refund(payout, payout.getProcessedBy(), failure);
+        }
     }
 }

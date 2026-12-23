@@ -304,6 +304,64 @@ public class WalletIntegrationTest {
     }
 
     @Test
+    void refundWithdrawalMustMatchAmountAndCanOnlyBeLinkedOnce() {
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        walletService.refundOrderPayment(order, "test");
+        Wallet wallet = walletRepository.findByUserId(buyer.getId()).orElseThrow();
+        var refund = walletTransactionRepository.findByWalletIdOrderByCreatedAtDesc(
+                wallet.getId(), org.springframework.data.domain.Pageable.unpaged()).stream()
+                .filter(tx -> order.getId().equals(tx.getOrderId())).findFirst().orElseThrow();
+        UserBankAccountRequest bank = new UserBankAccountRequest();
+        bank.setAccountName("WALLET BUYER");
+        bank.setBankCode("MB");
+        bank.setAccountNumber("012345678");
+        bank.setDefault(true);
+        var account = walletService.saveBankAccount(buyer.getUsername(), bank);
+        WithdrawalRequestDto req = new WithdrawalRequestDto();
+        req.setBankAccountId(account.getId());
+        req.setRefundTransactionId(refund.getId());
+        req.setAmount(refund.getAmount().subtract(BigDecimal.ONE));
+        assertThrows(AppException.class, () -> walletService.requestWithdrawal(buyer.getUsername(), req));
+        req.setAmount(refund.getAmount());
+        var payout = walletService.requestWithdrawal(buyer.getUsername(), req);
+        assertEquals(payout.getId(), walletTransactionRepository.findById(refund.getId()).orElseThrow().getPayoutRequestId());
+        assertThrows(AppException.class, () -> walletService.requestWithdrawal(buyer.getUsername(), req));
+    }
+
+    @Autowired
+    private PayoutAdminService payoutAdmin;
+
+    @Test
+    void processingLocksFundsUntilMatchingSettlementAndIgnoresDuplicates() {
+        Wallet wallet = walletService.getOrCreateWallet(seller.getId());
+        wallet.setBalance(new BigDecimal("100000"));
+        wallet.setFrozenBalance(new BigDecimal("100000"));
+        walletRepository.save(wallet);
+        for (boolean success : new boolean[]{true, false}) {
+            PayoutRequest p = new PayoutRequest();
+            p.setUser(seller);
+            p.setAmount(new BigDecimal("50000"));
+            p.setBankCode("MB");
+            p.setAccountNumber("012345678");
+            p.setAccountName("WALLET SELLER");
+            Long id = payoutRequestRepository.save(p).getId();
+            String ref = payoutAdmin.queue(id, "wallet_admin", null).getReferenceCode();
+            assertThrows(AppException.class, () -> payoutAdmin.queue(id, "wallet_admin", null));
+            assertThrows(AppException.class, () -> payoutAdmin.rejectPayout(id, "wallet_admin", null));
+            assertThrows(AppException.class, () -> payoutAdmin.approvePayout(id, "wallet_admin", null));
+            payoutAdmin.settle(id, "wrong", success);
+            assertEquals(PayoutStatus.PROCESSING, payoutRequestRepository.findById(id).orElseThrow().getStatus());
+            payoutAdmin.settle(id, ref, success);
+            payoutAdmin.settle(id, ref, !success);
+            assertEquals(success ? PayoutStatus.COMPLETED : PayoutStatus.REJECTED,
+                    payoutRequestRepository.findById(id).orElseThrow().getStatus());
+        }
+        Wallet settled = walletRepository.findByUserId(seller.getId()).orElseThrow();
+        assertEquals(0, settled.getFrozenBalance().signum());
+        assertEquals(0, new BigDecimal("150000").compareTo(settled.getBalance()));
+    }
+
+    @Test
     @WithMockUser(username = "wallet_admin", roles = {"ADMIN"})
     void testAdminApproveAndRejectPayout() throws Exception {
         // Prepare pending payout for seller

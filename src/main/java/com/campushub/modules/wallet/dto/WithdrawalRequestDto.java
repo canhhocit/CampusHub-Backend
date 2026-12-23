@@ -11,6 +11,10 @@ public class WithdrawalRequestDto {
     private BigDecimal amount;
 
     private Long bankAccountId;
+    private Long refundTransactionId;
+
+    public Long getRefundTransactionId() { return refundTransactionId; }
+    public void setRefundTransactionId(Long id) { refundTransactionId = id; }
 
     public WithdrawalRequestDto() {
     }

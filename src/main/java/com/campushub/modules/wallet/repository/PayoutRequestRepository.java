@@ -18,6 +18,13 @@ public interface PayoutRequestRepository extends JpaRepository<PayoutRequest, Lo
 
     Page<PayoutRequest> findByStatusOrderByCreatedAtAsc(PayoutStatus status, Pageable pageable);
 
+    @Query("""
+        select p.id from PayoutRequest p where p.status = :status
+        and p.referenceCode like 'CH-%'
+        order by p.payosCheckedAt asc nulls first, p.id
+        """)
+    java.util.List<Long> findForReconciliation(@Param("status") PayoutStatus status, Pageable page);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT p FROM PayoutRequest p WHERE p.id = :id")
     Optional<PayoutRequest> findByIdWithLock(@Param("id") Long id);

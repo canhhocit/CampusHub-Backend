@@ -216,6 +216,11 @@ public class OrderService {
         java.math.BigDecimal total2 = (order.getPriceSnapshot() != null ? order.getPriceSnapshot() : java.math.BigDecimal.ZERO)
                 .add(order.getDepositAmount() != null ? order.getDepositAmount() : java.math.BigDecimal.ZERO);
         res.setTotalAmount(total2);
+        res.setPaymentStatus(order.getPaymentStatus());
+        res.setPaymentMethod(order.getPaymentMethod());
+        res.setPayosOrderCode(order.getPayosOrderCode());
+        res.setPaymentPaidAt(order.getPaymentPaidAt());
+        res.setRefundedAt(order.getRefundedAt());
 
         res.setBuyerId(order.getBuyer().getId());
         res.setBuyerUsername(order.getBuyer().getUsername());

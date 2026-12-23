@@ -27,6 +27,20 @@ public class AdminPayoutController {
         this.payoutAdminService = payoutAdminService;
     }
 
+    @org.springframework.beans.factory.annotation.Value("${PAYOS_PAYOUT_ENABLED:false}")
+    private boolean automatic;
+
+    @GetMapping("/mode")
+    public boolean automatic() { return automatic; }
+
+    @PostMapping("/{id}/payos")
+    public PayoutRequestResponse send(@PathVariable Long id, Authentication authentication,
+                                      @RequestBody(required = false) AdminPayoutActionRequest request) {
+        if (!automatic) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT, "PayOS payout disabled");
+        return payoutAdminService.queue(id, authentication.getName(), request);
+    }
+
     @GetMapping
     @Operation(summary = "Danh sách yêu cầu rút tiền (Admin)")
     public ResponseEntity<Page<PayoutRequestResponse>> getPayoutRequests(
@@ -43,6 +57,8 @@ public class AdminPayoutController {
             Authentication authentication,
             @RequestBody(required = false) AdminPayoutActionRequest request
     ) {
+        if (automatic) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT, "Manual payout disabled");
         return ResponseEntity.ok(payoutAdminService.approvePayout(id, authentication.getName(), request));
     }
 

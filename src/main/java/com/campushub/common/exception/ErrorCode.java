@@ -75,6 +75,7 @@ public enum ErrorCode {
     INSUFFICIENT_WALLET_BALANCE(HttpStatus.BAD_REQUEST, "Số dư ví không đủ để thực hiện giao dịch"),
     INVALID_WITHDRAWAL_AMOUNT(HttpStatus.BAD_REQUEST, "Số tiền rút không hợp lệ (tối thiểu 10,000 VNĐ)"),
     BANK_ACCOUNT_NOT_FOUND(HttpStatus.NOT_FOUND, "Không tìm thấy thông tin tài khoản ngân hàng"),
+    INVALID_PAYOUT(HttpStatus.BAD_REQUEST, "Thông tin chuyển khoản không hợp lệ"),
     PAYOUT_REQUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "Không tìm thấy yêu cầu rút tiền"),
     PAYOUT_ALREADY_PROCESSED(HttpStatus.BAD_REQUEST, "Yêu cầu rút tiền này đã được xử lý trước đó"),
     ENTITY_NOT_FOUND(HttpStatus.NOT_FOUND, "Không tìm thấy dữ liệu yêu cầu"),

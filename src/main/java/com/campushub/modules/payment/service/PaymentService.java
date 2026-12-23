@@ -40,7 +40,7 @@ public class PaymentService {
 
     @Transactional
     public PaymentResponse payOrder(Long orderId, PaymentCreateRequest request, String username) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findByIdWithLock(orderId)
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
 
         if (!order.getBuyer().getUsername().equals(username)) {
@@ -52,7 +52,7 @@ public class PaymentService {
             throw new AppException(ErrorCode.INVALID_ORDER_STATUS);
         }
 
-        if (order.getPaymentStatus() == PaymentStatus.PAID) {
+        if (order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.REFUNDED) {
             throw new AppException(ErrorCode.ORDER_ALREADY_PAID);
         }
 
@@ -128,7 +128,9 @@ public class PaymentService {
             response.setQrCode(order.getPayosQrCode());
         }
 
-        if (order.getPaymentStatus() == PaymentStatus.PAID) {
+        if (order.getPaymentStatus() == PaymentStatus.REFUNDED) {
+            response.setMessage("Đơn hàng đã được hoàn tiền.");
+        } else if (order.getPaymentStatus() == PaymentStatus.PAID) {
             response.setMessage("Đơn hàng đã được ghi nhận thanh toán thành công.");
         } else {
             response.setMessage("Đơn hàng chưa được thanh toán.");
@@ -174,7 +176,7 @@ public class PaymentService {
                     });
 
             // 4. Xử lý webhook trùng lặp an toàn (Idempotent)
-            if (order.getPaymentStatus() == PaymentStatus.PAID) {
+            if (order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.REFUNDED) {
                 log.info("PayOS webhook duplicate notification for already paid order #{} (orderCode={})", order.getId(), orderCode);
                 idempotencyService.markCompleted(idempotencyKey, java.time.Duration.ofMinutes(10));
                 return Map.of("code", "00", "desc", "success");
@@ -234,7 +236,7 @@ public class PaymentService {
             throw new AppException(ErrorCode.UNAUTHORIZED_ACTION);
         }
 
-        if (order.getPaymentStatus() == PaymentStatus.PAID) {
+        if (order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.REFUNDED) {
             throw new AppException(ErrorCode.ORDER_ALREADY_PAID);
         }
 

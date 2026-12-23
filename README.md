@@ -1,16 +1,27 @@
 # CampusHub Backend — System Architecture
 
-> **Modular Monolith** core orchestrating P2P student commerce (sale & rental), PayOS escrow payments, seller wallets, eKYC identity verification, and a 2-phase Smart Locker Kiosk protocol.
+> **Modular Monolith** core orchestrating P2P student commerce (sale & rental), PayOS collections, order settlement, user wallets and admin-approved payouts, eKYC identity verification, and a 2-phase Smart Locker Kiosk protocol.
 
 [![CampusHub Backend CI](https://github.com/canhhocit/CampusHub-Backend/actions/workflows/ci.yml/badge.svg)](https://github.com/canhhocit/CampusHub-Backend/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.java.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue.svg)](https://www.postgresql.org/)
-[![Flyway](https://img.shields.io/badge/Flyway-V1--V27-red.svg)](https://flywaydb.org/)
+[![Flyway](https://img.shields.io/badge/Flyway-V1--V29-red.svg)](https://flywaydb.org/)
 
 **CampusHub Ecosystem:** [CampusHub-Frontend](https://github.com/canhhocit/CampusHub-Frontend) · **CampusHub-Backend** · [CampusHub-OCR](https://github.com/canhhocit/CampusHub-OCR)
 
 ---
+
+## Getting started
+
+Use JDK 17, Maven and a dedicated PostgreSQL database. Copy [the environment template](.env.example) to `.env` and supply the variables to the backend process. The [deployment guide](https://github.com/canhhocit/CampusHub-Deployment) covers Compose, the reverse proxy, credentials and operational checks.
+
+```sh
+mvn test
+mvn spring-boot:run
+```
+
+The default test suite uses H2. To validate the migration chain, set `CAMPUSHUB_TEST_DB_URL` to `jdbc:postgresql://localhost:5432/campushub_test`, supply `CAMPUSHUB_TEST_DB_USER` and `CAMPUSHUB_TEST_DB_PASSWORD`, then run `mvn -Ppostgres-integration verify`. Use a disposable local database.
 
 ## 1. System Context & Trust Boundaries
 
@@ -23,12 +34,13 @@ flowchart LR
     NGINX -->|/api/*| BE["CampusHub-Backend<br/>Spring Boot 3.4.1 (:8080)"]
 
     subgraph INTERNAL["Docker Isolated Network (internal: true)"]
-        BE --> PG[("PostgreSQL 16<br/>Flyway V1–V27")]
+        BE --> PG[("PostgreSQL 16<br/>Flyway V1–V29")]
         BE -.->|"Optional Cache / Lock"| RD[("Redis / Caffeine Fallback")]
         BE -->|"REST + X-Internal-Api-Key<br/>+ X-Request-ID"| OCR["CampusHub-OCR<br/>FastAPI (:7860)"]
     end
 
-    BE -->|HTTPS Pay-in & HMAC Webhook| PAYOS["PayOS Gateway"]
+    BE -->|HTTPS collections and approved payouts| PAYOS["PayOS Gateway"]
+    PAYOS -->|Signed payment webhook| EDGE
     BE -->|HTTPS Verified Media Upload| CLD["Cloudinary CDN"]
     BE -->|HTTPS ID Token Verification| GOOGLE["Google Identity"]
     BE -->|SMTP| MAIL["Mail Provider"]
@@ -56,8 +68,8 @@ com.campushub
     ├── upload/             # Centralized media proxy (MIME + magic-byte validation → Cloudinary)
     ├── locker/             # Stations, compartments, 2-phase Kiosk sessions, locker incidents
     ├── order/              # Order lifecycle, escrow, rental returns, order chat, expiry scheduler
-    ├── payment/            # PayOS QR pay-in, HMAC webhook verification, sandbox fallback
-    ├── wallet/             # Seller ledger, escrow release, bank accounts, withdrawal requests
+    ├── payment/            # PayOS QR pay-in, HMAC webhook verification, explicit simulation mode
+    ├── wallet/             # Wallet ledger, holds, bank accounts, payout reconciliation
     ├── dispute/            # Evidence-backed disputes & admin resolution workflows
     ├── review/             # Post-transaction buyer/seller ratings
     ├── notification/       # In-app notifications linked to domain references
@@ -105,16 +117,33 @@ stateDiagram-v2
 
 ---
 
+### 3.3 Payments and withdrawals
+
+All amounts are in VND. The backend tracks settlement by order and wallet entry. This accounting model does not provide a separate escrow bank account.
+
+| Action | Endpoint under `/api/v1` | Result |
+| --- | --- | --- |
+| Start payment | `POST /orders/{id}/pay` | Creates or reuses a PayOS link and QR payload. |
+| Verify payment | `POST /payments/payos/webhook` | Checks the signature, order and amount before marking the order paid. |
+| Read payment | `GET /orders/{id}/payment-status` | Returns the stored status and payment details. |
+| Request withdrawal | `POST /wallet/withdraw` | Moves available funds to the frozen balance. An optional `refundTransactionId` links an eligible order or deposit refund. |
+| Read transfer mode | `GET /admin/payouts/mode` | Returns true when PayOS submission is enabled. |
+| Confirm manual transfer | `POST /admin/payouts/{id}/approve` | Requires the actual transfer reference in manual mode. |
+| Authorize PayOS | `POST /admin/payouts/{id}/payos` | Queues a transfer for a pending request. |
+| Reject request | `POST /admin/payouts/{id}/reject` | Releases the hold on a pending request. |
+
+**Admin approval is required in both modes.** `PAYOS_PAYOUT_ENABLED` defaults to false. PayOS mode requires separate payout credentials and disabled simulation. The [worker](src/main/java/com/campushub/modules/wallet/service/PayOsTransfers.java) records its first attempt before network I/O. Subsequent checks look up the same reference. Unknown or mismatched results keep the funds frozen for review. Disabling PayOS also stops polling.
+
 ## 4. Data Architecture
 
-- **Primary Store:** PostgreSQL 16 managed strictly via **Flyway migrations (`V1` → `V27`)** covering auth, Google OAuth, marketplace, saved searches, product offers, orders, order chat, payments, wallet ledger, lockers, locker incidents, eKYC attempts, disputes, reviews, notifications, and audit logs.
+- **Primary Store:** PostgreSQL 16 managed strictly via **Flyway migrations (`V1` → `V29`)** covering auth, Google OAuth, marketplace, saved searches, product offers, orders, order chat, payments, wallet ledger, lockers, locker incidents, eKYC attempts, disputes, reviews, notifications, and audit logs.
 - **Caching & Rate Limiting:** Caffeine local cache by default with optional Redis backing (`REDIS_ENABLED`), plus per-client rate limiting on sensitive auth and Kiosk endpoints.
 
 ---
 
 ## 5. CI/CD & Deployment Architecture
 
-Deployments follow a **CI-gated Self-Hosted CD** pipeline: production never receives code unless both unit tests and PostgreSQL migration/integration tests pass first.
+A successful CI run on a push to main can trigger deployment. Include `[skip cd]` in the head commit message to run CI without deploying. Manual deployment is restricted to main.
 
 ```mermaid
 flowchart LR

@@ -45,6 +45,12 @@ public class PayoutRequest extends BaseEntity {
     @Column(name = "processed_at")
     private LocalDateTime processedAt;
 
+    @Column(name = "payos_checked_at")
+    private LocalDateTime payosCheckedAt;
+
+    public LocalDateTime getPayosCheckedAt() { return payosCheckedAt; }
+    public void setPayosCheckedAt(LocalDateTime time) { payosCheckedAt = time; }
+
     public PayoutRequest() {
     }
 

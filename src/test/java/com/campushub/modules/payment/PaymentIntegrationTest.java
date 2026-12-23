@@ -437,6 +437,12 @@ public class PaymentIntegrationTest {
         assertNotNull(saved.getPayosQrCode());
         String originalCheckoutUrl = saved.getPayosCheckoutUrl();
 
+        mockMvc.perform(get("/api/v1/orders/" + order.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paymentStatus").value("UNPAID"))
+                .andExpect(jsonPath("$.paymentMethod").value("PAYOS"))
+                .andExpect(jsonPath("$.payosOrderCode").value(saved.getPayosOrderCode()));
+
         // Polling payment-status returns cached link without regenerating
         mockMvc.perform(get("/api/v1/orders/" + order.getId() + "/payment-status"))
                 .andExpect(status().isOk())
