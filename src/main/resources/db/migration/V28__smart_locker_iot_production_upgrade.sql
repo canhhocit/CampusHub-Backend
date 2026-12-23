@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS locker_offline_events (
     occurred_at TIMESTAMP,
     synced_at TIMESTAMP NOT NULL,
     processed_status VARCHAR(30) NOT NULL,
-    detail_json TEXT
+    detail_json TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_locker_offline_events_locker_id
