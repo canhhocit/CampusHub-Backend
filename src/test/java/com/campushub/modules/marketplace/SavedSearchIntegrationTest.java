@@ -25,12 +25,14 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -55,6 +57,7 @@ class SavedSearchIntegrationTest {
     @Autowired CategoryRepository categoryRepository;
     @Autowired LockerRepository lockerRepository;
     @Autowired NotificationRepository notificationRepository;
+    @Autowired JdbcTemplate jdbcTemplate;
 
     private User watcher;
     private User seller;
@@ -316,7 +319,9 @@ class SavedSearchIntegrationTest {
             }
         }
         var request = new SavedSearchRequest("Watch", search, categoryId, min, max, type, lockerId, true);
-        savedSearchService.create(request, watcher.getUsername());
+        var savedSearch = savedSearchService.create(request, watcher.getUsername());
+        assertEquals(1, jdbcTemplate.update("UPDATE saved_searches SET created_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.of(2000, 1, 1, 0, 0)), savedSearch.id()));
         var product = marketplaceService.createProduct(productRequest, seller.getUsername());
         var publicMatches = marketplaceService.getPublicProducts(categoryId, search, min, max, type, lockerId, PageRequest.of(0, 50));
         assertEquals(expected, publicMatches.stream().anyMatch(p -> p.getId().equals(product.getId())));
