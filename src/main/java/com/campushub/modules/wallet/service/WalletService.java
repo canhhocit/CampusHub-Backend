@@ -103,7 +103,7 @@ public class WalletService {
 
         order = orderRepository.findByIdWithLock(order.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
-        if (order.getStatus() != OrderStatus.COMPLETED
+        if (order.awaitingInspection() || order.getStatus() != OrderStatus.COMPLETED
                 || disputeRepository.existsByOrderIdAndStatus(order.getId(), DisputeStatus.OPEN)
                 || walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND)) {
             return;
@@ -115,7 +115,12 @@ public class WalletService {
         }
 
         BigDecimal payout = order.getSellerPayout();
-        if (payout == null || payout.compareTo(BigDecimal.ZERO) <= 0) {
+        if (payout != null) payout = payout.add(order.compensation);
+        // A capped rental fee can consume the entire price. Record a zero payout
+        // as the settlement marker so retries and later refunds see the same outcome.
+        if (payout == null || payout.signum() < 0 || (payout.signum() == 0
+                && (order.getPlatformFee() == null || order.getPlatformFee().signum() <= 0
+                    || order.getPlatformFee().compareTo(order.getPriceSnapshot()) != 0))) {
             log.info("Order #{} has no seller payout to credit", order.getId());
             return;
         }
@@ -149,6 +154,10 @@ public class WalletService {
             description += String.format(" (giá trị %,.0fđ − phí sàn %,.0fđ)",
                     priceSnapshot, platformFee).replace(',', '.');
         }
+        if (order.compensation.signum() > 0) {
+            description = "Tiền thuê sau phí " + order.getSellerPayout() + " + bồi thường " + order.compensation
+                    + " đ • " + order.getOrderNumber();
+        }
         tx.setDescription(description);
         walletTransactionRepository.save(tx);
 
@@ -164,7 +173,7 @@ public class WalletService {
 
         order = orderRepository.findByIdWithLock(order.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
-        if (order.getStatus() != OrderStatus.COMPLETED
+        if (order.awaitingInspection() || order.getStatus() != OrderStatus.COMPLETED
                 || disputeRepository.existsByOrderIdAndStatus(order.getId(), DisputeStatus.OPEN)
                 || walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND)) {
             return;
@@ -175,7 +184,7 @@ public class WalletService {
             return;
         }
 
-        BigDecimal deposit = order.getDepositAmount();
+        BigDecimal deposit = order.getDepositAmount().subtract(order.compensation);
         if (deposit == null || deposit.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
@@ -209,6 +218,10 @@ public class WalletService {
                 deposit, order.getId(), buyerId, after);
     }
 
+    public boolean hasOpenDispute(Long orderId) {
+        return disputeRepository.existsByOrderIdAndStatus(orderId, DisputeStatus.OPEN);
+    }
+
     @Transactional
     public void refundOrderPayment(Order order, String reason) {
         if (order == null || order.getId() == null) {
@@ -217,6 +230,9 @@ public class WalletService {
 
         order = orderRepository.findByIdWithLock(order.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        if (hasOpenDispute(order.getId())) {
+            throw new AppException(ErrorCode.DISPUTE_ALREADY_EXISTS);
+        }
         // All order credits share this lock; never fund a full refund from already released escrow.
         if (walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_PAYOUT)
                 || walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.DEPOSIT_REFUND)) {

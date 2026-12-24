@@ -49,6 +49,20 @@ public class OrderDispute extends BaseEntity {
     @Column(name = "resolved_at")
     private LocalDateTime resolvedAt;
 
+    public java.time.Instant responseUntil;
+    public String proposalBy;
+    public int proposalVersion;
+    public String proposalResolution;
+    @Column(columnDefinition = "text")
+    public String proposalNote;
+    @Column(precision=12, scale=2)
+    public java.math.BigDecimal proposedCompensation = java.math.BigDecimal.ZERO;
+    @Column(precision=12, scale=2)
+    public java.math.BigDecimal verifiedDamage = java.math.BigDecimal.ZERO;
+    public boolean lost;
+    public boolean releaseRequested;
+    public String proposedOrderStatus;
+
     public OrderDispute() {}
 
     public Order getOrder() {

@@ -5,6 +5,10 @@ public enum DisputeReason {
     DAMAGED_ITEM("Hàng hóa bị hư hại / hỏng hóc"),
     WRONG_ITEM("Hàng hóa sai chủng loại / không đúng mô tả"),
     COUNTERFEIT("Nghi vấn hàng giả / gian lận"),
+    MISSING_PARTS("Thiếu phụ kiện"),
+    NOT_RETURNED("Chưa trả hoặc mất đồ"),
+    LOCKER_FAILURE("Tủ gặp sự cố"),
+    NOT_AS_DESCRIBED("Khác mô tả"),
     OTHER("Lý do khác");
 
     private final String description;

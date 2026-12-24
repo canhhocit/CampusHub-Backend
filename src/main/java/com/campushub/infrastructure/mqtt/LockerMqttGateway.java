@@ -21,7 +21,7 @@ public class LockerMqttGateway implements MqttCallbackExtended {
     private final MqttProperties properties;
     private final LockerTelemetryService telemetryService;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private MqttClient client;
+    private MqttAsyncClient client;
 
     public LockerMqttGateway(MqttProperties properties, LockerTelemetryService telemetryService) {
         this.properties = properties;
@@ -35,7 +35,7 @@ public class LockerMqttGateway implements MqttCallbackExtended {
             return;
         }
         try {
-            client = new MqttClient(properties.getBrokerUrl(), properties.getClientId(), new MemoryPersistence());
+            client = new MqttAsyncClient(properties.getBrokerUrl(), properties.getClientId(), new MemoryPersistence());
             client.setCallback(this);
 
             MqttConnectOptions options = new MqttConnectOptions();
@@ -49,9 +49,16 @@ public class LockerMqttGateway implements MqttCallbackExtended {
                 options.setPassword(properties.getPassword().toCharArray());
             }
 
-            client.connect(options);
-            subscribeTopics();
-            log.info("MQTT Gateway connected to {}", properties.getBrokerUrl());
+            // connectComplete subscribes on both the first connection and subsequent reconnects.
+            client.connect(options, null, new IMqttActionListener() {
+                public void onSuccess(IMqttToken token) {
+                    log.info("MQTT Gateway connected to {}", properties.getBrokerUrl());
+                }
+
+                public void onFailure(IMqttToken token, Throwable ex) {
+                    log.warn("MQTT unavailable at startup. HTTP fallback remains active", ex);
+                }
+            });
         } catch (Exception ex) {
             log.warn("MQTT broker {} unreachable on startup (HTTP fallback remains active): {}",
                     properties.getBrokerUrl(), ex.getMessage());
@@ -63,9 +70,9 @@ public class LockerMqttGateway implements MqttCallbackExtended {
         if (client != null) {
             try {
                 if (client.isConnected()) {
-                    client.disconnect();
+                    client.disconnect().waitForCompletion(3000);
                 }
-                client.close();
+                client.close(true);
             } catch (Exception ignored) {
             }
         }
@@ -84,7 +91,7 @@ public class LockerMqttGateway implements MqttCallbackExtended {
             MqttMessage msg = new MqttMessage(payloadJson.getBytes(StandardCharsets.UTF_8));
             msg.setQos(1);
             msg.setRetained(false);
-            client.publish(topic, msg);
+            client.publish(topic, msg).waitForCompletion(5000);
             return true;
         } catch (Exception ex) {
             log.warn("Failed to publish MQTT command for locker {}: {}", lockerId, ex.getMessage());

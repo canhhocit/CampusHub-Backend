@@ -16,6 +16,10 @@ public class DisputeResolveRequest {
 
     private Boolean releaseCompartment = false;
 
+    public java.math.BigDecimal compensation = java.math.BigDecimal.ZERO;
+    public java.math.BigDecimal verifiedDamage = java.math.BigDecimal.ZERO;
+    public boolean lost;
+
     public DisputeResolveRequest() {}
 
     public DisputeStatus getResolution() {

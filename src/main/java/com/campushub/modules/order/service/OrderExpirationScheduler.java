@@ -12,8 +12,26 @@ public class OrderExpirationScheduler {
 
     private final OrderService orderService;
 
-    public OrderExpirationScheduler(OrderService orderService) {
+    private final RentalSettlement settlement;
+    private final com.campushub.modules.order.repository.OrderRepository orders;
+
+    public OrderExpirationScheduler(OrderService orderService, RentalSettlement settlement,
+            com.campushub.modules.order.repository.OrderRepository orders) {
+        this.settlement = settlement;
+        this.orders = orders;
         this.orderService = orderService;
+    }
+
+    @Scheduled(fixedDelayString = "${app.rental.check-interval-ms:60000}", initialDelay = 30000)
+    public void checkReturns() {
+        var now = java.time.LocalDateTime.now();
+        for (Long id : orders.pendingRentalActions(now, now.minusHours(24))) {
+            try {
+                settlement.inspect(id, null);
+            } catch (RuntimeException e) {
+                log.warn("Cannot process rental #{}", id, e);
+            }
+        }
     }
 
     /**

@@ -65,6 +65,12 @@ public class OrderResponse {
         this.id = id;
     }
 
+    public java.time.Instant inspectionDeadline;
+    public java.time.Instant inspectionClosedAt;
+    public java.math.BigDecimal compensation;
+    public boolean overdueAlerted;
+    public boolean collectionAlerted;
+
     public String getOrderNumber() {
         return orderNumber;
     }

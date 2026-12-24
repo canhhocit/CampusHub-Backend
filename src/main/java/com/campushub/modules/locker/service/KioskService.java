@@ -561,6 +561,10 @@ public class KioskService {
         } else {
             matchedOrder.setStatus(OrderStatus.COMPLETED);
             matchedOrder.setReturnPickedUpAt(LocalDateTime.now());
+            matchedOrder.beginInspection();
+            notificationService.createNotification(matchedOrder.getSeller(), "Kiểm tra đồ vừa nhận",
+                    "Xác nhận tình trạng hoặc báo sự cố trong " + matchedOrder.inspectionHours + " giờ. Hết hạn sẽ tự quyết toán nếu không có khiếu nại.",
+                    "ORDER_COMPLETED", "ORDER", matchedOrder.getId());
             matchedOrder.setEncryptedReturnPickupCode(null);
             matchedOrder.setReturnPickupCodeHash(null);
 
@@ -569,14 +573,13 @@ public class KioskService {
                 productRepository.save(product);
             }
 
-            walletService.creditOrderPayout(matchedOrder);
-            walletService.refundRentalDeposit(matchedOrder);
+
             orderRepository.save(matchedOrder);
 
             notificationService.createNotification(
                     matchedOrder.getBuyer(),
                     "Đơn thuê hoàn tất",
-                    String.format("Người cho thuê đã nhận lại sản phẩm '%s'. Xem trạng thái hoàn cọc trong ví; khoản tiền đang khiếu nại sẽ chờ xử lý.",
+                    String.format("Người cho thuê đã nhận lại sản phẩm '%s'. Tiền thuê và cọc được giữ trong thời gian kiểm tra hoặc khi có khiếu nại.",
                             product != null ? product.getTitle() : matchedOrder.getOrderNumber()),
                     "ORDER_COMPLETED",
                     "ORDER",

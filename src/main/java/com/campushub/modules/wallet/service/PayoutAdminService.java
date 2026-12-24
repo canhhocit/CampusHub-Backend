@@ -79,7 +79,14 @@ public class PayoutAdminService {
                 || request.getReferenceCode().trim().length() > 64) {
             throw new AppException(ErrorCode.INVALID_PAYOUT, "Cần mã giao dịch hợp lệ");
         }
+        requireIndependentApprover(payout, admin);
         return complete(payout, admin, request);
+    }
+
+    private void requireIndependentApprover(PayoutRequest payout, User admin) {
+        if (admin.getId().equals(payout.getUser().getId())) {
+            throw new AppException(ErrorCode.UNAUTHORIZED_ACTION, "Không thể tự duyệt yêu cầu rút tiền của mình");
+        }
     }
 
     private PayoutRequestResponse complete(PayoutRequest payout, User admin, AdminPayoutActionRequest request) {
@@ -193,14 +200,16 @@ public class PayoutAdminService {
         if (payout.getStatus() != PayoutStatus.PENDING) {
             throw new AppException(ErrorCode.PAYOUT_ALREADY_PROCESSED);
         }
+        User admin = userRepository.findByUsername(username)
+                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
+        requireIndependentApprover(payout, admin);
         PayOsTransfers.validate(payout);
         Wallet wallet = walletRepository.findByUserIdWithLock(payout.getUser().getId())
                 .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
         if (wallet.getFrozenBalance().compareTo(payout.getAmount()) < 0) {
             throw new AppException(ErrorCode.INSUFFICIENT_WALLET_BALANCE);
         }
-        payout.setProcessedBy(userRepository.findByUsername(username)
-                .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND)));
+        payout.setProcessedBy(admin);
         payout.setReferenceCode("CH-" + java.util.UUID.randomUUID());
         payout.setAdminNote(request == null ? null : request.getNote());
         payout.setStatus(PayoutStatus.PROCESSING);

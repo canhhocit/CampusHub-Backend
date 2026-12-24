@@ -11,6 +11,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.cache.annotation.CacheEvict;
 
+import com.campushub.common.exception.AppException;
+import com.campushub.common.exception.ErrorCode;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
@@ -26,6 +28,13 @@ public class SystemSettingService {
     public static final String KEY_ALLOW_PRODUCT_VIDEO = "ALLOW_PRODUCT_VIDEO";
     public static final String KEY_MAX_VIDEO_SIZE_MB = "MAX_VIDEO_SIZE_MB";
     public static final String KEY_MIN_WITHDRAWAL_AMOUNT = "MIN_WITHDRAWAL_AMOUNT";
+
+    private static BigDecimal validatePercent(BigDecimal value) {
+        if (value.signum() < 0 || value.compareTo(BigDecimal.valueOf(100)) > 0) {
+            throw new AppException(ErrorCode.INVALID_FEE_PERCENT);
+        }
+        return value;
+    }
 
     private final SystemSettingRepository systemSettingRepository;
 
@@ -47,6 +56,10 @@ public class SystemSettingService {
     @Transactional
     @CacheEvict(value = "system_settings", allEntries = true)
     public FeeConfigResponse updateFeeConfig(UpdateFeeConfigRequest request) {
+        validatePercent(request.getSaleCommissionPercent());
+        if (request.getRentalFeeMode() == FeeMode.PERCENT) {
+            validatePercent(request.getRentalFeeValue());
+        }
         saveSetting(KEY_SALE_COMMISSION_PERCENT, request.getSaleCommissionPercent().stripTrailingZeros().toPlainString(), "Phần trăm hoa hồng đơn bán (%)");
         saveSetting(KEY_RENTAL_FEE_MODE, request.getRentalFeeMode().name(), "Cách tính phí thuê (PERCENT hoặc PER_DAY)");
         saveSetting(KEY_RENTAL_FEE_VALUE, request.getRentalFeeValue().stripTrailingZeros().toPlainString(), "Giá trị phí thuê");
@@ -95,8 +108,8 @@ public class SystemSettingService {
 
         if (orderType == OrderType.PURCHASE) {
             BigDecimal price = salePrice != null ? salePrice : BigDecimal.ZERO;
-            BigDecimal feePercent = config.getSaleCommissionPercent().divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
-            BigDecimal platformFee = price.multiply(feePercent).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal feePercent = validatePercent(config.getSaleCommissionPercent()).movePointLeft(2);
+            BigDecimal platformFee = price.multiply(feePercent).setScale(0, RoundingMode.HALF_UP);
             BigDecimal sellerPayout = price.subtract(platformFee);
 
             return new FeeCalculation(price, BigDecimal.ZERO, platformFee, sellerPayout);
@@ -111,11 +124,11 @@ public class SystemSettingService {
 
             BigDecimal platformFee;
             if (config.getRentalFeeMode() == FeeMode.PERCENT) {
-                BigDecimal percent = config.getRentalFeeValue().divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
-                platformFee = totalRent.multiply(percent).setScale(2, RoundingMode.HALF_UP);
+                BigDecimal percent = validatePercent(config.getRentalFeeValue()).movePointLeft(2);
+                platformFee = totalRent.multiply(percent).setScale(0, RoundingMode.HALF_UP);
             } else {
                 // PER_DAY
-                platformFee = config.getRentalFeeValue().multiply(BigDecimal.valueOf(days)).setScale(2, RoundingMode.HALF_UP);
+                platformFee = config.getRentalFeeValue().multiply(BigDecimal.valueOf(days)).setScale(0, RoundingMode.HALF_UP);
                 // Ensure platform fee does not exceed total rent
                 if (platformFee.compareTo(totalRent) > 0) {
                     platformFee = totalRent;

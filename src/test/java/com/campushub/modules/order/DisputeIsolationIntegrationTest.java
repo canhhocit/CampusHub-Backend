@@ -269,12 +269,9 @@ public class DisputeIsolationIntegrationTest {
         Order unpaid = createTestOrder(OrderStatus.AWAITING_DEPOSIT);
         unpaid.setPaymentStatus(PaymentStatus.UNPAID);
         orderRepository.saveAndFlush(unpaid);
-        Long disputeId = createEmptyDispute(unpaid).getId();
-
-        AppException error = assertThrows(AppException.class, () ->
-                disputeService.resolveDispute(disputeId, resolution(DisputeStatus.RESOLVED_REFUND_BUYER), admin.getUsername()));
+        AppException error = assertThrows(AppException.class, () -> createEmptyDispute(unpaid));
         assertEquals(ErrorCode.INVALID_PAYMENT_STATUS, error.getErrorCode());
-        assertEquals(DisputeStatus.OPEN, disputeRepository.findById(disputeId).orElseThrow().getStatus());
+        org.junit.jupiter.api.Assertions.assertFalse(disputeRepository.existsByOrderIdAndStatus(unpaid.getId(), DisputeStatus.OPEN));
         assertNull(unpaid.getRefundedAt());
     }
 
@@ -382,6 +379,23 @@ public class DisputeIsolationIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(resolveRequest)))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.proposalVersion").value(1));
+
+        User reviewer = new User();
+        reviewer.setUsername("reviewer_admin");
+        reviewer.setFullName("Reviewer");
+        reviewer.setPasswordHash("unused");
+        reviewer.setEmail("reviewer@example.test");
+        reviewer.setRole(Role.ADMIN);
+        reviewer.setStatus(UserStatus.ACTIVE);
+        userRepository.saveAndFlush(reviewer);
+        mockMvc.perform(post("/api/v1/admin/disputes/" + dispute.getId() + "/decisions")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("reviewer_admin").roles("ADMIN"))
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":1,\"approve\":true}"))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("RESOLVED_REFUND_BUYER"))
                 .andExpect(jsonPath("$.isCompartmentIsolated").value(false));
 
@@ -418,6 +432,23 @@ public class DisputeIsolationIntegrationTest {
                         .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(resolveRequest)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.proposalVersion").value(1));
+
+        User reviewer = new User();
+        reviewer.setUsername("reviewer_admin");
+        reviewer.setFullName("Reviewer");
+        reviewer.setPasswordHash("unused");
+        reviewer.setEmail("reviewer@example.test");
+        reviewer.setRole(Role.ADMIN);
+        reviewer.setStatus(UserStatus.ACTIVE);
+        userRepository.saveAndFlush(reviewer);
+        mockMvc.perform(post("/api/v1/admin/disputes/" + dispute.getId() + "/decisions")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("reviewer_admin").roles("ADMIN"))
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":1,\"approve\":true}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("RESOLVED_REFUND_BUYER"))
                 .andExpect(jsonPath("$.isCompartmentIsolated").value(true));

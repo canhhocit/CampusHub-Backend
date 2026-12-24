@@ -7,6 +7,26 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 public class DisputeResponse {
+    public java.time.Instant responseUntil;
+    public String proposalBy;
+    public int proposalVersion;
+    public String proposalResolution;
+    public String proposalNote;
+    public java.math.BigDecimal proposedCompensation = java.math.BigDecimal.ZERO;
+    public java.math.BigDecimal verifiedDamage = java.math.BigDecimal.ZERO;
+    public boolean lost;
+    public boolean releaseRequested;
+    public String proposedOrderStatus;
+    public String creatorUsername;
+    public String orderStatus;
+    public String orderType;
+    public java.math.BigDecimal depositAmount;
+    public java.math.BigDecimal sellerPayout;
+    public java.math.BigDecimal platformFee;
+    public LocalDateTime dueReturnAt;
+    public LocalDateTime returnDepositAt;
+    public LocalDateTime returnPickedUpAt;
+
     private Long id;
     private Long orderId;
     private String orderNumber;

@@ -30,6 +30,11 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.campushub.modules.dispute.entity.DisputeNote;
+import com.campushub.modules.order.entity.OrderType;
+import java.math.BigDecimal;
+import java.time.Instant;
+
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -46,6 +51,8 @@ public class DisputeService {
     private final NotificationService notificationService;
     private final CompartmentRepository compartmentRepository;
     private final ProductRepository productRepository;
+    private final com.campushub.modules.dispute.repository.DisputeNoteRepository notes;
+    private final com.campushub.modules.wallet.repository.WalletTransactionRepository transactions;
 
     public DisputeService(OrderDisputeRepository disputeRepository,
                           OrderRepository orderRepository,
@@ -53,7 +60,11 @@ public class DisputeService {
                           WalletService walletService,
                           NotificationService notificationService,
                           CompartmentRepository compartmentRepository,
-                          ProductRepository productRepository) {
+                          ProductRepository productRepository,
+                          com.campushub.modules.dispute.repository.DisputeNoteRepository notes,
+                          com.campushub.modules.wallet.repository.WalletTransactionRepository transactions) {
+        this.notes = notes;
+        this.transactions = transactions;
         this.disputeRepository = disputeRepository;
         this.orderRepository = orderRepository;
         this.userRepository = userRepository;
@@ -68,7 +79,8 @@ public class DisputeService {
         Order order = orderRepository.findByIdWithLock(orderId)
                 .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
 
-        if (!order.getBuyer().getUsername().equals(buyerUsername)) {
+        boolean buyer = order.getBuyer().getUsername().equals(buyerUsername);
+        if (!buyer && !order.getSeller().getUsername().equals(buyerUsername)) {
             throw new AppException(ErrorCode.UNAUTHORIZED_ACTION);
         }
 
@@ -76,22 +88,29 @@ public class DisputeService {
             throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED, "Không thể khiếu nại đơn hàng đã bị hủy hoặc hết hạn");
         }
 
-        if (disputeRepository.existsByOrderIdAndStatus(orderId, DisputeStatus.OPEN)) {
+        if (order.getPaymentStatus() != PaymentStatus.PAID) throw new AppException(ErrorCode.INVALID_PAYMENT_STATUS);
+        boolean late = order.inspectionClosedAt != null
+                || (order.inspectionDeadline != null && !java.time.Instant.now().isBefore(order.inspectionDeadline))
+                || transactions.existsByOrderIdAndType(orderId, com.campushub.modules.wallet.enums.TransactionType.ORDER_PAYOUT)
+                || transactions.existsByOrderIdAndType(orderId, com.campushub.modules.wallet.enums.TransactionType.DEPOSIT_REFUND);
+        if (disputeRepository.existsByOrderIdAndStatus(orderId, DisputeStatus.OPEN)
+                || disputeRepository.existsByOrderIdAndStatus(orderId, DisputeStatus.RECONCILIATION_REQUIRED)) {
             throw new AppException(ErrorCode.DISPUTE_ALREADY_EXISTS);
         }
 
         OrderDispute dispute = new OrderDispute();
         dispute.setOrder(order);
-        dispute.setCreator(order.getBuyer());
+        dispute.setCreator(buyer ? order.getBuyer() : order.getSeller());
         dispute.setReason(request.getReason());
         dispute.setDescription(request.getDescription().trim());
         if (request.getProofImageUrl() != null && !request.getProofImageUrl().isBlank()) {
             dispute.setProofImageUrl(request.getProofImageUrl().trim());
         }
-        dispute.setStatus(DisputeStatus.OPEN);
+        dispute.setStatus(late ? DisputeStatus.RECONCILIATION_REQUIRED : DisputeStatus.OPEN);
+        dispute.responseUntil = java.time.Instant.now().plus(java.time.Duration.ofHours(48));
 
         // Auto-isolate compartment if EMPTY_COMPARTMENT
-        if (request.getReason() == com.campushub.modules.dispute.enums.DisputeReason.EMPTY_COMPARTMENT) {
+        if (!late && request.getReason() == com.campushub.modules.dispute.enums.DisputeReason.EMPTY_COMPARTMENT) {
             Compartment comp = lockOwnedCompartment(order);
             if (comp != null) {
                 comp.setStatus(CompartmentStatus.ERROR);
@@ -104,11 +123,14 @@ public class DisputeService {
         dispute = disputeRepository.save(dispute);
         log.info("User {} created dispute #{} for order #{}", buyerUsername, dispute.getId(), order.getId());
 
-        // Notify seller about the dispute
+        notificationService.createNotification(dispute.getCreator(), "Đã ghi nhận phản ánh",
+                late ? "Yêu cầu sẽ được đối soát riêng, không tự động thu hồi tiền." :
+                        "Tiền đang được giữ. Vui lòng bổ sung bằng chứng trong 48 giờ.",
+                "DISPUTE_OPENED", "ORDER", orderId);
         notificationService.createNotification(
-                order.getSeller(),
+                buyer ? order.getSeller() : order.getBuyer(),
                 "Đơn hàng bị khiếu nại",
-                String.format("Người mua đã gửi khiếu nại cho đơn hàng %s. Lý do: %s. Đội ngũ quản trị viên sẽ xem xét bằng chứng.",
+                String.format("Đối tác đã gửi khiếu nại cho đơn hàng %s. Lý do: %s. Đội ngũ quản trị viên sẽ xem xét bằng chứng.",
                         order.getOrderNumber(), request.getReason().getDescription()),
                 "DISPUTE_OPENED",
                 "ORDER",
@@ -163,6 +185,8 @@ public class DisputeService {
         OrderDispute dispute = disputeRepository.findById(disputeId)
                 .orElseThrow(() -> new AppException(ErrorCode.DISPUTE_NOT_FOUND));
 
+        if (dispute.getStatus() == DisputeStatus.RECONCILIATION_REQUIRED)
+            throw new AppException(ErrorCode.ORDER_REFUND_REQUIRES_RECONCILIATION);
         if (dispute.getStatus() != DisputeStatus.OPEN) {
             throw new AppException(ErrorCode.DISPUTE_ALREADY_RESOLVED);
         }
@@ -178,12 +202,14 @@ public class DisputeService {
         boolean historicalOrder = order.getStatus() == OrderStatus.COMPLETED;
         Compartment ownedCompartment = Boolean.TRUE.equals(request.getReleaseCompartment())
                 ? lockOwnedCompartment(order) : null;
+        if (historicalOrder && order.getOrderType() == OrderType.RENTAL) order.inspectionClosedAt = Instant.now();
         dispute.setStatus(resolution);
         dispute.setAdminNote(request.getAdminNote() != null ? request.getAdminNote().trim() : null);
         dispute.setResolvedBy(admin);
         dispute.setResolvedAt(LocalDateTime.now());
 
         if (resolution == DisputeStatus.RESOLVED_REFUND_BUYER) {
+            disputeRepository.saveAndFlush(dispute);
             // Refund buyer and synchronize order/product lifecycle
             walletService.refundOrderPayment(order, "Hoàn tiền do khiếu nại được chấp thuận: " + dispute.getReason().getDescription());
 
@@ -239,7 +265,7 @@ public class DisputeService {
             notificationService.createNotification(
                     order.getBuyer(),
                     "Kết quả giải quyết khiếu nại",
-                    String.format("Khiếu nại cho đơn hàng %s đã được từ chối sau khi xem xét bằng chứng.", order.getOrderNumber()),
+                    "Đơn " + order.getOrderNumber() + " • Bồi thường từ cọc " + order.compensation + " đ. " + dispute.getAdminNote(),
                     "DISPUTE_REJECTED",
                     "ORDER",
                     order.getId()
@@ -248,7 +274,7 @@ public class DisputeService {
             notificationService.createNotification(
                     order.getSeller(),
                     "Khiếu nại đã được giải quyết",
-                    String.format("Khiếu nại cho đơn hàng %s của bạn đã được bác bỏ. Giao dịch vẫn an toàn.", order.getOrderNumber()),
+                    "Đơn " + order.getOrderNumber() + " • Bồi thường từ cọc " + order.compensation + " đ. " + dispute.getAdminNote(),
                     "DISPUTE_RESOLVED",
                     "ORDER",
                     order.getId()
@@ -268,6 +294,163 @@ public class DisputeService {
         log.info("Admin {} resolved dispute #{} with status {}", adminUsername, dispute.getId(), resolution);
 
         return mapToResponse(dispute);
+    }
+
+    private OrderDispute lockedCase(Long id, String actor, boolean adminOnly) {
+        Long orderId = disputeRepository.findOrderIdById(id).orElseThrow(() -> new AppException(ErrorCode.DISPUTE_NOT_FOUND));
+        Order o = orderRepository.findByIdWithLock(orderId).orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        boolean participant = actor.equals(o.getBuyer().getUsername()) || actor.equals(o.getSeller().getUsername());
+        if ((adminOnly && participant) || (!participant && userRepository.findByUsername(actor)
+                .map(User::getRole).orElse(null) != Role.ADMIN)) throw new AppException(ErrorCode.UNAUTHORIZED_ACTION);
+        return disputeRepository.findById(id).orElseThrow(() -> new AppException(ErrorCode.DISPUTE_NOT_FOUND));
+    }
+
+    private void requireActive(OrderDispute d) {
+        if (d.getStatus() != DisputeStatus.OPEN && d.getStatus() != DisputeStatus.RECONCILIATION_REQUIRED)
+            throw new AppException(ErrorCode.DISPUTE_ALREADY_RESOLVED);
+    }
+
+    private DisputeNote recordNote(Long id, String actor, String body) {
+        DisputeNote n = new DisputeNote();
+        n.disputeId = id;
+        n.author = actor;
+        n.body = body;
+        return notes.save(n);
+    }
+
+    @Transactional
+    public List<DisputeNote> history(Long id, String actor) {
+        lockedCase(id, actor, false);
+        log.info("Dispute notes viewed case={} user={}", id, actor);
+        return notes.findByDisputeIdOrderById(id);
+    }
+
+    @Transactional
+    public DisputeNote image(Long id, Long noteId, String actor) {
+        lockedCase(id, actor, false);
+        log.info("Evidence viewed case={} note={} user={}", id, noteId, actor);
+        return notes.findById(noteId).filter(n -> id.equals(n.disputeId) && n.image != null)
+                .orElseThrow(() -> new AppException(ErrorCode.DISPUTE_NOT_FOUND));
+    }
+
+    @Transactional
+    public DisputeNote evidence(Long id, String actor, String body, String key, byte[] image) {
+        var d = lockedCase(id, actor, false);
+        if (key == null || key.isBlank() || key.length() > 100 || body.isBlank() || body.length() > 2000)
+            throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED);
+        var old = notes.findByDisputeIdAndAuthorAndRequestKey(id, actor, key);
+        if (old.isPresent()) {
+            if (!body.equals(old.get().body) || !java.util.Arrays.equals(image, old.get().image))
+                throw new AppException(ErrorCode.STALE_PROPOSAL);
+            return old.get();
+        }
+        requireActive(d);
+        String type = null;
+        if (image != null) {
+            if (image.length < 8 || image.length > 3_000_000) throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED);
+            if (image[0] == -1 && image[1] == -40 && image[2] == -1) type = "image/jpeg";
+            else if (java.nio.ByteBuffer.wrap(image).getLong() == 0x89504e470d0a1a0aL) type = "image/png";
+            else throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED);
+        }
+        if (d.proposalBy != null) {
+            recordNote(id, actor, "Có thông tin mới. Cần lập lại đề xuất #" + d.proposalVersion);
+            d.proposalBy = null;
+        }
+        var n = recordNote(id, actor, body);
+        n.requestKey = key;
+        n.image = image;
+        n.mediaType = type;
+        return n;
+    }
+
+    private void validateDecision(OrderDispute d, DisputeResolveRequest r) {
+        Order o = d.getOrder();
+        boolean late = d.getStatus() == DisputeStatus.RECONCILIATION_REQUIRED;
+        boolean seller = r.getResolution() == DisputeStatus.RESOLVED_PAYOUT_SELLER;
+        if (r.getAdminNote() == null || r.getAdminNote().isBlank()
+                || (late ? r.getResolution() != DisputeStatus.RECONCILED
+                        : !seller && r.getResolution() != DisputeStatus.RESOLVED_REFUND_BUYER))
+            throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED);
+        if (r.lost && (!seller || o.getOrderType() != OrderType.RENTAL
+                || (o.getStatus() != OrderStatus.RENTING && o.getStatus() != OrderStatus.AWAITING_RETURN_DEPOSIT)
+                || o.getReturnDepositAt() != null || o.getDueReturnAt() == null
+                || !LocalDateTime.now().isAfter(o.getDueReturnAt())))
+            throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED);
+        if (r.compensation == null || r.verifiedDamage == null || r.compensation.signum() < 0
+                || r.verifiedDamage.signum() < 0 || r.verifiedDamage.precision() - r.verifiedDamage.scale() > 10
+                || r.compensation.stripTrailingZeros().scale() > 0 || r.verifiedDamage.stripTrailingZeros().scale() > 0
+                || r.compensation.compareTo(o.getDepositAmount()) > 0 || r.compensation.compareTo(r.verifiedDamage) > 0
+                || (r.compensation.signum() > 0 && (!seller || o.getOrderType() != OrderType.RENTAL
+                    || (!r.lost && o.getStatus() != OrderStatus.COMPLETED))))
+            throw new AppException(ErrorCode.INVALID_COMPENSATION);
+    }
+
+    @Transactional
+    public DisputeResponse propose(Long id, DisputeResolveRequest r, String actor) {
+        var d = lockedCase(id, actor, true);
+        requireActive(d);
+        validateDecision(d, r);
+        if (d.proposalBy != null) throw new AppException(ErrorCode.STALE_PROPOSAL);
+        d.proposalBy = actor;
+        d.proposalResolution = r.getResolution().name();
+        d.proposedOrderStatus = d.getOrder().getStatus().name();
+        d.proposedCompensation = r.compensation;
+        d.verifiedDamage = r.verifiedDamage;
+        d.lost = r.lost;
+        d.releaseRequested = Boolean.TRUE.equals(r.getReleaseCompartment());
+        d.proposalNote = r.getAdminNote().trim();
+        d.proposalVersion++;
+        recordNote(id, actor, "Đề xuất #" + d.proposalVersion + " • " + d.proposalResolution
+                + " • Thiệt hại " + r.verifiedDamage + " • Bồi thường " + r.compensation + " • " + d.proposalNote);
+        return mapToResponse(d);
+    }
+
+    public record Decision(int version, boolean approve, String reason) {}
+
+    @Transactional
+    public DisputeResponse decide(Long id, Decision decision, String actor) {
+        var d = lockedCase(id, actor, true);
+        requireActive(d);
+        if (d.proposalBy == null || d.proposalVersion != decision.version()) throw new AppException(ErrorCode.STALE_PROPOSAL);
+        if (actor.equals(d.proposalBy)) throw new AppException(ErrorCode.UNAUTHORIZED_ACTION);
+        if (!decision.approve()) {
+            if (decision.reason() == null || decision.reason().isBlank() || decision.reason().length() > 1000)
+                throw new AppException(ErrorCode.DISPUTE_NOT_ALLOWED);
+            recordNote(id, actor, "Trả lại #" + decision.version() + " • " + decision.reason());
+            d.proposalBy = null;
+            return mapToResponse(d);
+        }
+        Order o = d.getOrder();
+        if (!o.getStatus().name().equals(d.proposedOrderStatus)) throw new AppException(ErrorCode.STALE_PROPOSAL);
+        var r = new DisputeResolveRequest();
+        r.setResolution(DisputeStatus.valueOf(d.proposalResolution));
+        r.setAdminNote(d.proposalNote);
+        r.setReleaseCompartment(d.releaseRequested);
+        r.compensation = d.proposedCompensation;
+        r.verifiedDamage = d.verifiedDamage;
+        r.lost = d.lost;
+        validateDecision(d, r);
+        recordNote(id, actor, "Duyệt đề xuất #" + decision.version());
+        if (d.getStatus() == DisputeStatus.RECONCILIATION_REQUIRED) {
+            d.setStatus(DisputeStatus.RECONCILED);
+            d.setResolvedAt(LocalDateTime.now());
+            d.setResolvedBy(userRepository.findByUsername(actor).orElseThrow());
+            d.setAdminNote(d.proposalNote);
+            for (User u : List.of(o.getBuyer(), o.getSeller()))
+                notificationService.createNotification(u, "Kết quả đối soát", d.proposalNote, "DISPUTE_RESOLVED", "ORDER", o.getId());
+            return mapToResponse(d);
+        }
+        if (r.lost) {
+            Compartment reserved = lockOwnedCompartment(o);
+            if (reserved != null && reserved.getStatus() == CompartmentStatus.RESERVED)
+                reserved.setStatus(CompartmentStatus.ERROR);
+            o.setReturnPickupCodeHash(null);
+            o.setEncryptedReturnPickupCode(null);
+            o.setStatus(OrderStatus.COMPLETED);
+            o.getProduct().setStatus(ProductStatus.HIDDEN);
+        }
+        o.compensation = r.compensation;
+        return resolveDispute(id, r, actor);
     }
 
     private Compartment currentCompartment(Order order) {
@@ -308,9 +491,28 @@ public class DisputeService {
             res.setProductTitle(d.getOrder().getProduct().getTitle());
         }
         res.setTotalAmount(d.getOrder().getTotalAmount());
-        res.setBuyerId(d.getCreator().getId());
-        res.setBuyerUsername(d.getCreator().getUsername());
-        res.setBuyerFullName(d.getCreator().getFullName());
+        res.setBuyerId(d.getOrder().getBuyer().getId());
+        res.creatorUsername = d.getCreator().getUsername();
+        res.orderType = d.getOrder().getOrderType().name();
+        res.orderStatus = d.getOrder().getStatus().name();
+        res.depositAmount = d.getOrder().getDepositAmount();
+        res.sellerPayout = d.getOrder().getSellerPayout();
+        res.platformFee = d.getOrder().getPlatformFee();
+        res.dueReturnAt = d.getOrder().getDueReturnAt();
+        res.returnDepositAt = d.getOrder().getReturnDepositAt();
+        res.returnPickedUpAt = d.getOrder().getReturnPickedUpAt();
+        res.responseUntil = d.responseUntil;
+        res.proposalBy = d.proposalBy;
+        res.proposalVersion = d.proposalVersion;
+        res.proposalResolution = d.proposalResolution;
+        res.proposalNote = d.proposalNote;
+        res.proposedCompensation = d.proposedCompensation;
+        res.verifiedDamage = d.verifiedDamage;
+        res.lost = d.lost;
+        res.releaseRequested = d.releaseRequested;
+        res.proposedOrderStatus = d.proposedOrderStatus;
+        res.setBuyerUsername(d.getOrder().getBuyer().getUsername());
+        res.setBuyerFullName(d.getOrder().getBuyer().getFullName());
         res.setSellerId(d.getOrder().getSeller().getId());
         res.setSellerUsername(d.getOrder().getSeller().getUsername());
         res.setSellerFullName(d.getOrder().getSeller().getFullName());

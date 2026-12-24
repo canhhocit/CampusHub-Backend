@@ -506,6 +506,14 @@ public class WalletIntegrationTest {
         Order completedRental = orderRepository.findById(rentalOrder.getId()).orElseThrow();
         assertEquals(OrderStatus.COMPLETED, completedRental.getStatus());
 
+        assertNotNull(completedRental.inspectionDeadline);
+        assertFalse(walletTransactionRepository.existsByOrderIdAndType(rentalOrder.getId(), TransactionType.ORDER_PAYOUT));
+        assertFalse(walletTransactionRepository.existsByOrderIdAndType(rentalOrder.getId(), TransactionType.DEPOSIT_REFUND));
+        Long id = completedRental.getId();
+        assertThrows(AppException.class, () -> rentals.inspect(id, buyer.getUsername()));
+        rentals.inspect(id, seller.getUsername());
+        rentals.inspect(id, seller.getUsername());
+
         // Verify seller received payout (90,000 VND)
         Wallet sellerWallet = walletRepository.findByUserId(seller.getId()).orElseThrow();
         assertEquals(0, sellerInitialBalance.add(new BigDecimal("90000.00")).compareTo(sellerWallet.getBalance()));
@@ -561,6 +569,201 @@ public class WalletIntegrationTest {
         Wallet buyerWallet = walletRepository.findByUserId(buyer.getId()).orElseThrow();
         assertEquals(0, initialBuyerBalance.add(new BigDecimal("120000.00")).compareTo(buyerWallet.getBalance()));
         assertTrue(walletTransactionRepository.existsByOrderIdAndType(order.getId(), TransactionType.ORDER_REFUND));
+    }
+
+    @Autowired
+    private com.campushub.modules.wallet.service.FinanceReport report;
+
+    @Test
+    @WithMockUser(username = "wallet_admin", roles = "ADMIN")
+    void financeCountsHeldMoneyOnceAndOnlyRecognizesSettledFees() throws Exception {
+        var before = report.summary();
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        Long dispute = openDispute(order);
+        var held = report.summary();
+        assertEquals(0, held.heldPrices().subtract(before.heldPrices()).compareTo(new BigDecimal("100000")));
+        assertEquals(0, held.heldDeposits().subtract(before.heldDeposits()).compareTo(new BigDecimal("200000")));
+        assertEquals(0, held.disputedFunds().subtract(before.disputedFunds()).compareTo(new BigDecimal("300000")));
+        assertEquals(0, held.totalLiabilities().subtract(before.totalLiabilities()).compareTo(new BigDecimal("300000")));
+        assertEquals(0, held.earnedFees().compareTo(before.earnedFees()));
+        resolve(dispute, DisputeStatus.RESOLVED_PAYOUT_SELLER);
+        walletService.creditOrderPayout(order);
+        var after = report.summary();
+        assertEquals(0, after.earnedFees().subtract(before.earnedFees()).compareTo(new BigDecimal("10000")));
+        assertEquals(0, after.totalLiabilities().subtract(before.totalLiabilities()).compareTo(new BigDecimal("290000")));
+        assertEquals(0, after.heldDeposits().compareTo(before.heldDeposits()));
+        mockMvc.perform(get("/api/v1/admin/finance/summary")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.earnedFees").isNumber());
+    }
+
+    @Test
+    @WithMockUser(username = "wallet_seller", roles = "STUDENT")
+    void studentCannotReadFinanceSummary() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/finance/summary")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void cappedRentalFeeStillSettlesExactlyOnce() {
+        var before = report.summary();
+        Order order = settlementOrder(OrderStatus.COMPLETED);
+        order.setPlatformFee(order.getPriceSnapshot());
+        order.setSellerPayout(BigDecimal.ZERO);
+        orderRepository.save(order);
+        walletService.creditOrderPayout(order);
+        walletService.creditOrderPayout(order);
+        walletService.refundRentalDeposit(order);
+        assertEquals(0, report.summary().earnedFees().subtract(before.earnedFees()).compareTo(order.getPriceSnapshot()));
+        assertBalance(seller, "0");
+        assertBalance(buyer, "200000");
+        assertThrows(AppException.class, () -> walletService.refundOrderPayment(order, "duplicate"));
+    }
+
+    @Test
+    void adminCannotApproveOwnWithdrawalManuallyOrViaPayOs() {
+        PayoutRequest p = new PayoutRequest();
+        p.setUser(userRepository.findByUsername("wallet_admin").orElseThrow());
+        p.setAmount(new BigDecimal("50000"));
+        p.setBankCode("MB");
+        p.setAccountNumber("012345678");
+        p.setAccountName("WALLET ADMIN");
+        Long id = payoutRequestRepository.save(p).getId();
+        var request = new AdminPayoutActionRequest();
+        request.setReferenceCode("TEST-SELF");
+        assertEquals(ErrorCode.UNAUTHORIZED_ACTION, assertThrows(AppException.class,
+                () -> payoutAdmin.approvePayout(id, "wallet_admin", request)).getErrorCode());
+        assertEquals(ErrorCode.UNAUTHORIZED_ACTION, assertThrows(AppException.class,
+                () -> payoutAdmin.queue(id, "wallet_admin", null)).getErrorCode());
+        assertEquals(PayoutStatus.PENDING, payoutRequestRepository.findById(id).orElseThrow().getStatus());
+    }
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private com.campushub.common.email.EmailService emailService;
+
+    @Autowired
+    private com.campushub.modules.admin.service.SystemSettingService settings;
+
+    @Test
+    void roundsHalfDongOnceOnTotalAndRejectsOutOfRangeFee() {
+        var sale = settings.calculateFees(OrderType.PURCHASE, new BigDecimal("100010"), null, null, null);
+        assertEquals(0, new BigDecimal("5001").compareTo(sale.platformFee()));
+        var rent = settings.calculateFees(OrderType.RENTAL, null, new BigDecimal("10005"), BigDecimal.TEN, 3);
+        assertEquals(0, new BigDecimal("3002").compareTo(rent.platformFee()));
+        var bad = new com.campushub.modules.admin.dto.UpdateFeeConfigRequest(BigDecimal.TEN,
+                com.campushub.modules.admin.entity.FeeMode.PERCENT, new BigDecimal("101"));
+        assertEquals(ErrorCode.INVALID_FEE_PERCENT, assertThrows(AppException.class,
+                () -> settings.updateFeeConfig(bad)).getErrorCode());
+    }
+
+    @Test
+    void refundAndFreezeMoveLiabilitiesWithoutCreatingRevenue() {
+        var order = settlementOrder(OrderStatus.RENTING);
+        var held = report.summary();
+        walletService.refundOrderPayment(order, "cancel");
+        var wallet = walletRepository.findByUserId(buyer.getId()).orElseThrow();
+        wallet.setBalance(new BigDecimal("250000"));
+        wallet.setFrozenBalance(new BigDecimal("50000"));
+        walletRepository.save(wallet);
+        var after = report.summary();
+        assertEquals(0, held.totalLiabilities().compareTo(after.totalLiabilities()));
+        assertEquals(0, held.earnedFees().compareTo(after.earnedFees()));
+        assertEquals(0, after.frozenBalances().subtract(held.frozenBalances()).compareTo(new BigDecimal("50000")));
+    }
+
+    @Autowired
+    private com.campushub.modules.order.service.RentalSettlement rentals;
+
+    @Test
+    void expiredPickupAtDoorRefundsOnlyOnce() {
+        var o = settlementOrder(OrderStatus.READY_FOR_PICKUP);
+        o.setPickupDeadline(java.time.LocalDateTime.now().minusMinutes(1));
+        orderRepository.save(o);
+        assertThrows(com.campushub.modules.order.service.PickupValidationException.class,
+                () -> orderService.pickupOrder(o.getId(), new OrderPickupRequest(), buyer.getUsername()));
+        orderService.checkAndExpireOrders();
+        assertEquals(PaymentStatus.REFUNDED, orderRepository.findById(o.getId()).orElseThrow().getPaymentStatus());
+        assertBalance(buyer, "300000");
+    }
+
+    @Test
+    void openDisputeAlsoBlocksDirectRefundAndAutomaticExpiration() {
+        var o = settlementOrder(OrderStatus.READY_FOR_PICKUP);
+        o.setPickupDeadline(java.time.LocalDateTime.now().minusMinutes(1));
+        orderRepository.save(o);
+        openDispute(o);
+        assertThrows(AppException.class, () -> walletService.refundOrderPayment(o, "blocked"));
+        orderService.checkAndExpireOrders();
+        assertEquals(OrderStatus.READY_FOR_PICKUP, orderRepository.findById(o.getId()).orElseThrow().getStatus());
+        assertBalance(buyer, "0");
+    }
+
+    @Test
+    void schedulerSettlesAfterDeadlineEvenWithLateReport() {
+        var o = settlementOrder(OrderStatus.COMPLETED);
+        o.beginInspection();
+        orderRepository.save(o);
+        rentals.inspect(o.getId(), null);
+        assertBalance(seller, "0");
+        o = orderRepository.findById(o.getId()).orElseThrow();
+        o.inspectionDeadline = java.time.Instant.now().minusSeconds(3);
+        orderRepository.save(o);
+        Long id = openDispute(o);
+        assertEquals(DisputeStatus.RECONCILIATION_REQUIRED, disputeRepository.findById(id).orElseThrow().getStatus());
+        var now = java.time.LocalDateTime.now();
+        assertTrue(orderRepository.pendingRentalActions(now, now.minusDays(1)).contains(o.getId()));
+        rentals.inspect(o.getId(), null);
+        rentals.inspect(o.getId(), null);
+        assertBalance(seller, "90000");
+        assertBalance(buyer, "200000");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {35000, 200000})
+    void sellerClaimRequiresIndependentApprovalAndSplitsDeposit(int damage) {
+        User reviewer = userRepository.findByUsername("wallet_reviewer").orElseGet(() -> {
+            var u = new User();
+            u.setUsername("wallet_reviewer");
+            u.setFullName("Wallet Reviewer");
+            u.setEmail("wallet_reviewer@example.test");
+            u.setPasswordHash("unused");
+            u.setRole(Role.ADMIN);
+            u.setStatus(UserStatus.ACTIVE);
+            return userRepository.save(u);
+        });
+        boolean lost = damage == 200000;
+        var o = settlementOrder(lost ? OrderStatus.RENTING : OrderStatus.COMPLETED);
+        if (lost) {
+            o.setDueReturnAt(java.time.LocalDateTime.now().minusDays(1));
+        } else o.beginInspection();
+        orderRepository.save(o);
+        var before = report.summary();
+        var req = new DisputeCreateRequest();
+        req.setReason(lost ? DisputeReason.NOT_RETURNED : DisputeReason.DAMAGED_ITEM);
+        req.setDescription("Owner reports damaged or missing item");
+        var dispute = disputeService.createDispute(o.getId(), req, seller.getUsername());
+        Long id = dispute.getId();
+        assertEquals(buyer.getId(), dispute.getBuyerId());
+        var r = new DisputeResolveRequest();
+        r.setResolution(DisputeStatus.RESOLVED_PAYOUT_SELLER);
+        r.setAdminNote("Verified item and receipts");
+        r.lost = lost;
+        r.compensation = BigDecimal.valueOf(damage);
+        r.verifiedDamage = r.compensation.subtract(BigDecimal.ONE);
+        assertThrows(AppException.class, () -> disputeService.propose(id, r, "wallet_admin"));
+        r.verifiedDamage = r.compensation;
+        disputeService.propose(id, r, "wallet_admin");
+        var first = new DisputeService.Decision(1, true, "");
+        assertThrows(AppException.class, () -> disputeService.decide(id, first, "wallet_admin"));
+        disputeService.evidence(id, buyer.getUsername(), "Receipt", "proof-1", null);
+        assertThrows(AppException.class, () -> disputeService.decide(id, first, reviewer.getUsername()));
+        disputeService.propose(id, r, "wallet_admin");
+        var second = new DisputeService.Decision(2, true, "");
+        disputeService.decide(id, second, reviewer.getUsername());
+        assertThrows(AppException.class, () -> disputeService.decide(id, second, reviewer.getUsername()));
+        assertBalance(seller, Integer.toString(90000 + damage));
+        assertBalance(buyer, Integer.toString(200000 - damage));
+        var after = report.summary();
+        assertEquals(0, after.earnedFees().subtract(before.earnedFees()).compareTo(new BigDecimal("10000")));
+        assertEquals(0, before.heldDeposits().subtract(after.heldDeposits()).compareTo(new BigDecimal("200000")));
     }
 
     private Order settlementOrder(OrderStatus status) {
@@ -679,7 +882,7 @@ public class WalletIntegrationTest {
         AppException error = assertThrows(AppException.class,
                 () -> resolve(disputeId, DisputeStatus.RESOLVED_REFUND_BUYER));
         assertEquals(ErrorCode.ORDER_REFUND_REQUIRES_RECONCILIATION, error.getErrorCode());
-        assertEquals(DisputeStatus.OPEN, disputeRepository.findById(disputeId).orElseThrow().getStatus());
+        assertEquals(DisputeStatus.RECONCILIATION_REQUIRED, disputeRepository.findById(disputeId).orElseThrow().getStatus());
         assertEquals(OrderStatus.COMPLETED, orderRepository.findById(order.getId()).orElseThrow().getStatus());
         assertNull(orderRepository.findById(order.getId()).orElseThrow().getRefundedAt());
         assertBalance(seller, "90000");

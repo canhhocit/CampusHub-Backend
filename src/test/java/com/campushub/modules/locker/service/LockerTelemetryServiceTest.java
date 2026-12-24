@@ -142,7 +142,11 @@ class LockerTelemetryServiceTest {
         props.setClientId("test-unreachable");
 
         LockerMqttGateway gateway = new LockerMqttGateway(props, telemetryService);
-        assertDoesNotThrow(gateway::start);
-        assertFalse(gateway.isConnected());
+        try {
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(3), gateway::start);
+            assertFalse(gateway.isConnected());
+        } finally {
+            gateway.stop();
+        }
     }
 }

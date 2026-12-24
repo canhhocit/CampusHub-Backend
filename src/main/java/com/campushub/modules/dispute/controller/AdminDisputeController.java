@@ -28,6 +28,12 @@ public class AdminDisputeController {
         this.disputeService = disputeService;
     }
 
+    @PostMapping("/{id}/decisions")
+    public DisputeResponse decide(@PathVariable Long id, @RequestBody DisputeService.Decision decision,
+                                  Authentication auth) {
+        return disputeService.decide(id, decision, auth.getName());
+    }
+
     @GetMapping
     @Operation(summary = "Lấy danh sách khiếu nại của hệ thống (Admin)")
     public ResponseEntity<Page<DisputeResponse>> getDisputes(
@@ -37,14 +43,14 @@ public class AdminDisputeController {
         return ResponseEntity.ok(disputeService.getAdminDisputes(status, pageable));
     }
 
-    @PostMapping("/{id}/resolve")
+    @PostMapping({"/{id}/resolve", "/{id}/proposals"})
     @Operation(summary = "Giải quyết khiếu nại: Hoàn tiền người mua hoặc Giữ thanh toán cho người bán")
     public ResponseEntity<DisputeResponse> resolveDispute(
             @PathVariable Long id,
             @Valid @RequestBody DisputeResolveRequest request,
             Authentication authentication
     ) {
-        return ResponseEntity.ok(disputeService.resolveDispute(id, request, authentication.getName()));
+        return ResponseEntity.ok(disputeService.propose(id, request, authentication.getName()));
     }
 }
 

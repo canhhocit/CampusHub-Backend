@@ -154,6 +154,25 @@ public class Order extends BaseEntity {
     @Column(name = "version", nullable = false)
     private Long version = 0L;
 
+    @Column(nullable = false)
+    public int inspectionHours = 24;
+    public java.time.Instant inspectionDeadline;
+    public java.time.Instant inspectionClosedAt;
+    public boolean overdueAlerted;
+    public boolean collectionAlerted;
+    @Column(precision = 12, scale = 2)
+    public BigDecimal compensation = BigDecimal.ZERO;
+
+    public void beginInspection() {
+        if (inspectionDeadline == null) {
+            inspectionDeadline = java.time.Instant.now().plus(java.time.Duration.ofHours(inspectionHours));
+        }
+    }
+
+    public boolean awaitingInspection() {
+        return inspectionDeadline != null && inspectionClosedAt == null;
+    }
+
     public String getOrderNumber() {
         return orderNumber;
     }

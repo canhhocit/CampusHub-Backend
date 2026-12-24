@@ -101,6 +101,9 @@ public class OrderService {
         this.notificationService = notificationService;
     }
 
+    @org.springframework.beans.factory.annotation.Value("${app.rental.inspection-hours:24}")
+    private int inspectionHours;
+
     private boolean isSellerOrAdmin(Order order, String username) {
         if (username == null) {
             return false;
@@ -161,6 +164,11 @@ public class OrderService {
         }
 
         res.setOrderType(order.getOrderType());
+        res.inspectionDeadline = order.inspectionDeadline;
+        res.inspectionClosedAt = order.inspectionClosedAt;
+        res.compensation = order.compensation;
+        res.overdueAlerted = order.overdueAlerted;
+        res.collectionAlerted = order.collectionAlerted;
         res.setRentalDurationDays(order.getRentalDurationDays());
         res.setDueReturnAt(order.getDueReturnAt());
         res.setDepositAmount(order.getDepositAmount());
@@ -200,6 +208,11 @@ public class OrderService {
         res.setStatus(order.getStatus());
 
         res.setOrderType(order.getOrderType());
+        res.inspectionDeadline = order.inspectionDeadline;
+        res.inspectionClosedAt = order.inspectionClosedAt;
+        res.compensation = order.compensation;
+        res.overdueAlerted = order.overdueAlerted;
+        res.collectionAlerted = order.collectionAlerted;
         res.setRentalDurationDays(order.getRentalDurationDays());
         res.setDueReturnAt(order.getDueReturnAt());
         res.setDepositAmount(order.getDepositAmount());
@@ -322,6 +335,12 @@ public class OrderService {
         }
 
         OrderType orderType = request.getOrderType() != null ? request.getOrderType() : OrderType.PURCHASE;
+        boolean rental = orderType == OrderType.RENTAL;
+        if ((rental && product.getListingType() == com.campushub.modules.marketplace.entity.ListingType.SALE)
+                || (!rental && product.getListingType() == com.campushub.modules.marketplace.entity.ListingType.RENT)
+                || (rental && (product.getRentPricePerDay() == null || product.getRentPricePerDay().signum() <= 0))) {
+            throw new AppException(ErrorCode.PRODUCT_NOT_AVAILABLE_FOR_ORDER);
+        }
 
         Order order = new Order();
         String uniqueSuffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
@@ -331,6 +350,7 @@ public class OrderService {
         order.setSeller(product.getOwner());
         order.setStatus(OrderStatus.PENDING_SELLER);
         order.setOrderType(orderType);
+        order.inspectionHours = Math.max(1, inspectionHours);
 
         if (orderType == OrderType.RENTAL) {
             int durationDays = (request.getRentalDurationDays() != null && request.getRentalDurationDays() > 0)
@@ -640,11 +660,7 @@ public class OrderService {
         }
 
         if (order.getPickupDeadline() != null && LocalDateTime.now().isAfter(order.getPickupDeadline())) {
-            order.setStatus(OrderStatus.EXPIRED);
-            order.setEncryptedPickupCode(null);
-            activePickupCodes.remove(order.getId());
-            orderRepository.save(order);
-            order.setPickupCodeHash(null);
+            if (!walletService.hasOpenDispute(order.getId())) expirePickup(order);
             throw new PickupValidationException(ErrorCode.PICKUP_CODE_EXPIRED);
         }
 
@@ -690,8 +706,8 @@ public class OrderService {
 
         if (order.getOrderType() == OrderType.RENTAL) {
             order.setStatus(OrderStatus.RENTING);
-            int durationDays = order.getRentalDurationDays() != null && order.getRentalDurationDays() > 0 
-                    ? order.getRentalDurationDays() 
+            int durationDays = order.getRentalDurationDays() != null && order.getRentalDurationDays() > 0
+                    ? order.getRentalDurationDays()
                     : 1;
             order.setDueReturnAt(order.getPickedUpAt().plusDays(durationDays));
             product.setStatus(ProductStatus.RENTED);
@@ -887,6 +903,10 @@ public class OrderService {
 
         order.setStatus(OrderStatus.COMPLETED);
         order.setReturnPickedUpAt(LocalDateTime.now());
+        order.beginInspection();
+        notificationService.createNotification(order.getSeller(), "Kiểm tra đồ vừa nhận",
+                "Xác nhận tình trạng hoặc báo sự cố trong " + order.inspectionHours + " giờ. Hết hạn sẽ tự quyết toán nếu không có khiếu nại.",
+                "ORDER_COMPLETED", "ORDER", order.getId());
         order.setEncryptedReturnPickupCode(null);
         order.setReturnPickupCodeHash(null);
 
@@ -895,9 +915,6 @@ public class OrderService {
         productRepository.save(product);
 
         order = orderRepository.save(order);
-
-        walletService.creditOrderPayout(order);
-        walletService.refundRentalDeposit(order);
 
         // Fulfillment may complete while a dispute still holds settlement.
         String subject = "CampusHub - Hoàn tất trả đồ thuê: Đơn " + order.getOrderNumber();
@@ -913,7 +930,7 @@ public class OrderService {
         notificationService.createNotification(
                 order.getBuyer(),
                 "Hoàn tất trả đồ thuê",
-                String.format("Chủ đồ đã nhận lại sản phẩm '%s'. Đơn hàng %s đã hoàn tất. Xem trạng thái hoàn cọc trong ví; khoản tiền đang khiếu nại sẽ chờ xử lý.",
+                String.format("Chủ đồ đã nhận lại sản phẩm '%s'. Đơn hàng %s đã hoàn tất. Tiền thuê và cọc được giữ trong thời gian kiểm tra hoặc khi có khiếu nại.",
                         product.getTitle(), order.getOrderNumber()),
                 "ORDER_COMPLETED",
                 "ORDER",
@@ -931,31 +948,35 @@ public class OrderService {
             Order order = orderRepository.findByIdWithLock(candidate.getId()).orElseThrow();
             entityManager.refresh(order, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
             if (order.getStatus() != OrderStatus.READY_FOR_PICKUP || order.getPickupDeadline() == null
-                    || !order.getPickupDeadline().isBefore(now)) {
+                    || !order.getPickupDeadline().isBefore(now) || walletService.hasOpenDispute(order.getId())) {
                 continue;
             }
-            order.setStatus(OrderStatus.EXPIRED);
-            order.setEncryptedPickupCode(null);
-            order.setPickupCodeHash(null);
-            activePickupCodes.remove(order.getId());
-            orderRepository.save(order);
-
-            if (order.getPaymentStatus() == PaymentStatus.PAID) {
-                walletService.refundOrderPayment(order, "Hoàn tiền do đơn hàng quá hạn nhận");
-            }
-
-            sendEmailAfterCommit(
-                    order.getBuyer().getEmail(),
-                    "CampusHub - Đơn hàng đã quá hạn nhận: " + order.getOrderNumber(),
-                    "Đơn hàng của bạn tại tủ " + (order.getLocker() != null ? order.getLocker().getName() : "") +
-                    " đã quá hạn lấy đồ. Vui lòng liên hệ ban quản trị để được hỗ trợ xử lý kiện hàng."
-            );
-            sendEmailAfterCommit(
-                    order.getSeller().getEmail(),
-                    "CampusHub - Đơn hàng quá hạn nhận: " + order.getOrderNumber(),
-                    "Đơn hàng " + order.getOrderNumber() + " đã quá hạn nhận bởi người mua. Kiện hàng đang được bảo quản an toàn trong tủ đồ."
-            );
+            expirePickup(order);
         }
+    }
+
+    private void expirePickup(Order order) {
+        order.setStatus(OrderStatus.EXPIRED);
+        order.setEncryptedPickupCode(null);
+        order.setPickupCodeHash(null);
+        activePickupCodes.remove(order.getId());
+        orderRepository.save(order);
+
+        if (order.getPaymentStatus() == PaymentStatus.PAID) {
+            walletService.refundOrderPayment(order, "Hoàn tiền do đơn hàng quá hạn nhận");
+        }
+
+        sendEmailAfterCommit(
+                order.getBuyer().getEmail(),
+                "CampusHub - Đơn hàng đã quá hạn nhận: " + order.getOrderNumber(),
+                "Đơn hàng của bạn tại tủ " + (order.getLocker() != null ? order.getLocker().getName() : "") +
+                " đã quá hạn lấy đồ. Vui lòng liên hệ ban quản trị để được hỗ trợ xử lý kiện hàng."
+        );
+        sendEmailAfterCommit(
+                order.getSeller().getEmail(),
+                "CampusHub - Đơn hàng quá hạn nhận: " + order.getOrderNumber(),
+                "Đơn hàng " + order.getOrderNumber() + " đã quá hạn nhận bởi người mua. Kiện hàng đang được bảo quản an toàn trong tủ đồ."
+        );
     }
 
     @Transactional
