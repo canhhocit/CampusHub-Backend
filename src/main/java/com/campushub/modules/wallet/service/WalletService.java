@@ -142,7 +142,14 @@ public class WalletService {
         tx.setAmount(payout);
         tx.setBalanceBefore(before);
         tx.setBalanceAfter(after);
-        tx.setDescription("Doanh thu đơn hàng " + order.getOrderNumber());
+        BigDecimal priceSnapshot = order.getPriceSnapshot();
+        BigDecimal platformFee = order.getPlatformFee();
+        String description = "Doanh thu đơn hàng " + order.getOrderNumber();
+        if (priceSnapshot != null && platformFee != null && platformFee.compareTo(BigDecimal.ZERO) > 0) {
+            description += String.format(" (giá trị %,.0fđ − phí sàn %,.0fđ)",
+                    priceSnapshot, platformFee).replace(',', '.');
+        }
+        tx.setDescription(description);
         walletTransactionRepository.save(tx);
 
         log.info("Credited seller payout {} VND for order #{} to user #{} (new balance: {})",
@@ -398,7 +405,7 @@ public class WalletService {
         account.setBankCode(request.getBankCode().trim().toUpperCase());
         account.setBankName(request.getBankName());
         account.setAccountNumber(request.getAccountNumber().trim());
-        account.setAccountName(request.getAccountName().trim().toUpperCase());
+        account.setAccountName(normalizeAccountName(request.getAccountName()));
         account.setDefault(shouldBeDefault);
 
         account = userBankAccountRepository.save(account);
@@ -438,6 +445,17 @@ public class WalletService {
         res.setDefault(acc.isDefault());
         res.setCreatedAt(acc.getCreatedAt());
         return res;
+    }
+
+    private String normalizeAccountName(String raw) {
+        if (raw == null) return "";
+        String normalized = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D')
+                .trim()
+                .replaceAll("\\s+", " ");
+        return normalized.toUpperCase(java.util.Locale.ROOT);
     }
 
     public PayoutRequestResponse mapToPayoutResponse(PayoutRequest p) {
