@@ -161,6 +161,12 @@ public class PaymentService {
             throw new AppException(ErrorCode.INVALID_ORDER_STATUS, "Thiếu orderCode trong dữ liệu webhook PayOS");
         }
 
+        // PayOS sends a signed verification ping (orderCode=123, description=VQRIO123) when registering a webhook URL.
+        if (orderCode == 123L && "VQRIO123".equals(webhookData.getDescription())) {
+            log.info("Accepted PayOS webhook verification ping (orderCode=123, description=VQRIO123)");
+            return Map.of("code", "00", "desc", "success");
+        }
+
         // Idempotency lock via Redis: prevent duplicate concurrent processing of the same webhook event
         String idempotencyKey = "payos:webhook:" + orderCode;
         if (!idempotencyService.tryAcquire(idempotencyKey, java.time.Duration.ofMinutes(5))) {
