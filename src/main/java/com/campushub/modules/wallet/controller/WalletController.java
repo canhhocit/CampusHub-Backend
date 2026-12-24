@@ -1,6 +1,7 @@
 package com.campushub.modules.wallet.controller;
 
 import com.campushub.modules.wallet.dto.*;
+import com.campushub.modules.wallet.service.BankLookupService;
 import com.campushub.modules.wallet.service.WalletService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -23,9 +24,11 @@ import java.util.List;
 public class WalletController {
 
     private final WalletService walletService;
+    private final BankLookupService bankLookupService;
 
-    public WalletController(WalletService walletService) {
+    public WalletController(WalletService walletService, BankLookupService bankLookupService) {
         this.walletService = walletService;
+        this.bankLookupService = bankLookupService;
     }
 
     @GetMapping("/config")
@@ -53,6 +56,14 @@ public class WalletController {
     @Operation(summary = "Danh sách tài khoản ngân hàng đã lưu")
     public ResponseEntity<List<UserBankAccountResponse>> getBankAccounts(Authentication authentication) {
         return ResponseEntity.ok(walletService.getBankAccounts(authentication.getName()));
+    }
+
+    @PostMapping("/bank-accounts/lookup")
+    @Operation(summary = "Tra cứu tên chủ tài khoản ngân hàng qua Napas (BankGateway)")
+    public ResponseEntity<BankLookupResponse> lookupBankAccount(
+            @Valid @RequestBody BankLookupRequest request
+    ) {
+        return ResponseEntity.ok(bankLookupService.lookupAccount(request.getBankCode(), request.getAccountNumber()));
     }
 
     @PostMapping("/bank-accounts")

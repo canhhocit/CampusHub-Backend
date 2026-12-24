@@ -67,7 +67,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ActiveProfiles("test")
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:wallet-it;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=3000")
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:wallet-it;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=3000",
+        "app.bank-lookup.enabled=false"
+})
 @AutoConfigureMockMvc
 public class WalletIntegrationTest {
 
@@ -238,6 +241,26 @@ public class WalletIntegrationTest {
         walletService.creditOrderPayout(completed);
         sellerWallet = walletRepository.findByUserId(seller.getId()).orElseThrow();
         assertEquals(0, new BigDecimal("190000.00").compareTo(sellerWallet.getBalance()));
+    }
+
+    @Test
+    @WithMockUser(username = "wallet_seller")
+    void disabledBankLookupNeverVerifiesAnAccount() throws Exception {
+        mockMvc.perform(post("/api/v1/wallet/bank-accounts/lookup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"bankCode":"VCB","accountNumber":"0123456789"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verified").value(false))
+                .andExpect(jsonPath("$.accountName").doesNotExist());
+
+        mockMvc.perform(post("/api/v1/wallet/bank-accounts/lookup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"bankCode":"VCB","accountNumber":""}
+                                """))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

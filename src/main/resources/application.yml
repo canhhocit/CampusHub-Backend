@@ -107,6 +107,10 @@ app:
     client-id: ${MQTT_CLIENT_ID:campushub-backend}
     topic-prefix: ${MQTT_TOPIC_PREFIX:campushub/lockers}
     ca-cert-path: ${MQTT_CA_CERT_PATH:}
+  bank-lookup:
+    enabled: ${BANK_LOOKUP_ENABLED:false}
+    base-url: ${BANK_LOOKUP_BASE_URL:https://api.bankgateway.vn}
+    api-key: ${BANK_LOOKUP_API_KEY:}
 
 
 
