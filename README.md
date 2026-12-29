@@ -6,9 +6,15 @@
 [![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.java.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue.svg)](https://www.postgresql.org/)
-[![Flyway](https://img.shields.io/badge/Flyway-V1--V29-red.svg)](https://flywaydb.org/)
+[![Flyway](https://img.shields.io/badge/Flyway-V1--V33-red.svg)](https://flywaydb.org/)
 
 **CampusHub Ecosystem:** [CampusHub-Frontend](https://github.com/canhhocit/CampusHub-Frontend) · **CampusHub-Backend** · [CampusHub-OCR](https://github.com/canhhocit/CampusHub-OCR)
+
+![Paid order → Settlement → Ledger entries](docs/media/flow.svg)
+
+In this QA example, a completed sale credits 95,000 VND to the seller and records 5,000 VND in platform fees. The fee rate shown belongs to this test case.
+
+[QA report and workbook](https://github.com/canhhocit/CampusHub-Deployment/tree/main/srs/docs) · [Download web locker demo · WebM · 12 s](https://github.com/canhhocit/CampusHub-Frontend/raw/refs/heads/main/docs/media/locker.webm)
 
 ---
 
@@ -34,7 +40,7 @@ flowchart LR
     NGINX -->|/api/*| BE["CampusHub-Backend<br/>Spring Boot 3.4.1 (:8080)"]
 
     subgraph INTERNAL["Docker Isolated Network (internal: true)"]
-        BE --> PG[("PostgreSQL 16<br/>Flyway V1–V29")]
+        BE --> PG[("PostgreSQL 16<br/>Flyway V1–V33")]
         BE -.->|"Optional Cache / Lock"| RD[("Redis / Caffeine Fallback")]
         BE -->|"REST + X-Internal-Api-Key<br/>+ X-Request-ID"| OCR["CampusHub-OCR<br/>FastAPI (:7860)"]
     end
@@ -136,7 +142,7 @@ All amounts are in VND. The backend tracks settlement by order and wallet entry.
 
 ## 4. Data Architecture
 
-- **Primary Store:** PostgreSQL 16 managed strictly via **Flyway migrations (`V1` → `V29`)** covering auth, Google OAuth, marketplace, saved searches, product offers, orders, order chat, payments, wallet ledger, lockers, locker incidents, eKYC attempts, disputes, reviews, notifications, and audit logs.
+- **Primary Store:** PostgreSQL 16 managed strictly via **Flyway migrations (`V1` → `V33`)** covering auth, Google OAuth, marketplace, saved searches, product offers, orders, order chat, payments, wallet ledger, lockers, locker incidents, eKYC attempts, disputes, reviews, notifications, and audit logs.
 - **Caching & Rate Limiting:** Caffeine local cache by default with optional Redis backing (`REDIS_ENABLED`), plus per-client rate limiting on sensitive auth and Kiosk endpoints.
 
 ---

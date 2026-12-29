@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 276" width="1080" height="276" font-family="Segoe UI, Arial, sans-serif">
+<title>Completed sale  /  100,000 VND</title>
+<rect width="1080" height="276" rx="20" fill="#103931"/>
+<text x="34" y="54" fill="#f7faf3" font-size="29" font-weight="700">Completed sale  /  100,000 VND</text>
+<text x="1046" y="52" text-anchor="end" fill="#9de2c1" font-size="19" font-weight="600">CampusHub  /  Backend</text>
+<g transform="translate(32 82)">
+<rect width="316" height="164" rx="13" fill="#f5f6ee"/>
+<path transform="translate(22 20)" d="M4 10H28L30 29H2ZM10 13V8A6 6 0 0 1 22 8V13" fill="none" stroke="#08654e" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3"/>
+<text x="290" y="42" text-anchor="end" font-weight="600" font-size="18" fill="#53746a">01</text>
+<text x="22" y="94" font-size="25" font-weight="700" fill="#113c33">Paid order</text>
+<text x="22" y="131" font-size="20" fill="#33574f">100,000 VND</text>
+<path d="M323 82h19m-7 -7 7 7-7 7" stroke="#ffd180" stroke-width="3" fill="none"/>
+</g>
+<g transform="translate(382 82)">
+<rect width="316" height="164" rx="13" fill="#f5f6ee"/>
+<path transform="translate(22 20)" d="M2 9L16 2L30 9L16 16ZM2 16L16 23L30 16M2 23L16 30L30 23" fill="none" stroke="#08654e" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3"/>
+<text x="290" y="42" text-anchor="end" font-weight="600" font-size="18" fill="#53746a">02</text>
+<text x="22" y="94" font-size="25" font-weight="700" fill="#113c33">Settlement</text>
+<text x="22" y="131" font-size="20" fill="#33574f">5% platform fee</text>
+<path d="M323 82h19m-7 -7 7 7-7 7" stroke="#ffd180" stroke-width="3" fill="none"/>
+</g>
+<g transform="translate(732 82)">
+<rect width="316" height="164" rx="13" fill="#f5f6ee"/>
+<path transform="translate(22 20)" d="M29 11V6H4V28H29V20M30 14H19V20H30Z" fill="none" stroke="#08654e" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3"/>
+<text x="290" y="42" text-anchor="end" font-weight="600" font-size="18" fill="#53746a">03</text>
+<text x="22" y="94" font-size="25" font-weight="700" fill="#113c33">Ledger entries</text>
+<text x="22" y="131" font-size="20" fill="#33574f">95,000 seller · 5,000 fee</text>
+</g>
+</svg>
