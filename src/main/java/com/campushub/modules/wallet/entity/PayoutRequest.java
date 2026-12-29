@@ -8,7 +8,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "payout_requests")
+@Table(name = "payout_requests", uniqueConstraints =
+        @UniqueConstraint(name = "uq_payout_user_request", columnNames = {"user_id", "request_id"}))
 public class PayoutRequest extends BaseEntity {
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -31,6 +32,16 @@ public class PayoutRequest extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
     private PayoutStatus status = PayoutStatus.PENDING;
+
+    @Column(name = "request_id")
+    private java.util.UUID requestId;
+
+    @Column(name = "request_target", length = 48)
+    private String requestTarget;
+
+    public void setRequestId(java.util.UUID id) { this.requestId = id; }
+    public String getRequestTarget() { return requestTarget; }
+    public void setRequestTarget(String target) { this.requestTarget = target; }
 
     @Column(name = "reference_code", length = 64)
     private String referenceCode;

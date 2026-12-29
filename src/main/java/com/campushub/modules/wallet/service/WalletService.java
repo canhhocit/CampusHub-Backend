@@ -284,10 +284,25 @@ public class WalletService {
 
     @Transactional
     public PayoutRequestResponse requestWithdrawal(String username, WithdrawalRequestDto request) {
-        User user = userRepository.findByUsername(username)
+        User user = (request.getRequestId() == null ? userRepository.findByUsername(username)
+                : userRepository.findByUsernameWithLock(username))
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        // Idempotency check: prevent duplicate concurrent withdrawal submission (double-click protection)
+        // Serialize retries across instances until the first transaction commits.
+        if (request.getRequestId() != null) {
+            var prior = payoutRequestRepository.findByUserIdAndRequestId(user.getId(), request.getRequestId());
+            if (prior.isPresent()) {
+                PayoutRequest payout = prior.get();
+                if (request.getAmount() == null || payout.getAmount().compareTo(request.getAmount()) != 0
+                        || !withdrawalTarget(request).equals(payout.getRequestTarget())) {
+                    throw new AppException(ErrorCode.WITHDRAWAL_REQUEST_CONFLICT);
+                }
+                return mapToPayoutResponse(payout);
+            }
+            return doRequestWithdrawal(user, username, request);
+        }
+
+        // Legacy clients without a request ID retain the in-flight guard.
         String idempotencyKey = "withdraw:user:" + user.getId();
         idempotencyService.acquireOrThrow(idempotencyKey, java.time.Duration.ofSeconds(10));
 
@@ -296,6 +311,10 @@ public class WalletService {
         } finally {
             idempotencyService.release(idempotencyKey);
         }
+    }
+
+    private String withdrawalTarget(WithdrawalRequestDto request) {
+        return request.getBankAccountId() + ":" + request.getRefundTransactionId();
     }
 
     private PayoutRequestResponse doRequestWithdrawal(User user, String username, WithdrawalRequestDto request) {
@@ -341,6 +360,10 @@ public class WalletService {
 
         PayoutRequest payout = new PayoutRequest();
         payout.setUser(user);
+        if (request.getRequestId() != null) {
+            payout.setRequestId(request.getRequestId());
+            payout.setRequestTarget(withdrawalTarget(request));
+        }
         payout.setAmount(amount);
         payout.setBankCode(bankAccount.getBankCode());
         payout.setAccountNumber(bankAccount.getAccountNumber());

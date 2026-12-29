@@ -240,7 +240,7 @@ public class DisputeService {
 
             notificationService.createNotification(
                     order.getBuyer(),
-                    "Khiếu nại được chấp thuận",
+                    "Đã hoàn tiền đơn hàng",
                     String.format("Khiếu nại cho đơn hàng %s đã được duyệt. Tiền đã được hoàn về ví của bạn.", order.getOrderNumber()),
                     "DISPUTE_RESOLVED",
                     "ORDER",
@@ -262,11 +262,13 @@ public class DisputeService {
                 walletService.creditOrderPayout(order);
                 walletService.refundRentalDeposit(order);
             }
+            String outcome = "Đơn " + order.getOrderNumber() + " • " + describeOutcome(dispute)
+                    + ". " + dispute.getAdminNote();
             notificationService.createNotification(
                     order.getBuyer(),
                     "Kết quả giải quyết khiếu nại",
-                    "Đơn " + order.getOrderNumber() + " • Bồi thường từ cọc " + order.compensation + " đ. " + dispute.getAdminNote(),
-                    "DISPUTE_REJECTED",
+                    outcome,
+                    "DISPUTE_RESOLVED",
                     "ORDER",
                     order.getId()
             );
@@ -274,7 +276,7 @@ public class DisputeService {
             notificationService.createNotification(
                     order.getSeller(),
                     "Khiếu nại đã được giải quyết",
-                    "Đơn " + order.getOrderNumber() + " • Bồi thường từ cọc " + order.compensation + " đ. " + dispute.getAdminNote(),
+                    outcome,
                     "DISPUTE_RESOLVED",
                     "ORDER",
                     order.getId()
@@ -481,6 +483,17 @@ public class DisputeService {
         return shared ? null : compartment;
     }
 
+    private String describeOutcome(OrderDispute dispute) {
+        Order order = dispute.getOrder();
+        if (dispute.getStatus() == DisputeStatus.RESOLVED_PAYOUT_SELLER
+                && order.getOrderType() == OrderType.RENTAL && order.compensation.signum() > 0) {
+            var money = java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("vi-VN"));
+            return "Bồi thường từ cọc " + money.format(order.compensation)
+                    + " đ · Hoàn cọc " + money.format(order.getDepositAmount().subtract(order.compensation)) + " đ";
+        }
+        return dispute.getStatus().getDescription();
+    }
+
     private DisputeResponse mapToResponse(OrderDispute d) {
         DisputeResponse res = new DisputeResponse();
         res.setId(d.getId());
@@ -521,7 +534,7 @@ public class DisputeService {
         res.setDescription(d.getDescription());
         res.setProofImageUrl(d.getProofImageUrl());
         res.setStatus(d.getStatus());
-        res.setStatusDescription(d.getStatus().getDescription());
+        res.setStatusDescription(describeOutcome(d));
         res.setAdminNote(d.getAdminNote());
         if (d.getResolvedBy() != null) {
             res.setResolvedByUsername(d.getResolvedBy().getUsername());

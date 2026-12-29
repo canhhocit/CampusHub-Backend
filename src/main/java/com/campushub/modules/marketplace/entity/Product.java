@@ -40,6 +40,7 @@ public class Product extends BaseEntity {
     private String videoUrl;
 
     @OneToMany(mappedBy = "product", cascade = CascadeType.ALL, orphanRemoval = true)
+    @org.hibernate.annotations.BatchSize(size = 32)
     @OrderBy("sortOrder ASC")
     private java.util.List<ProductImage> detailImages = new java.util.ArrayList<>();
 

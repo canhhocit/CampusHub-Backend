@@ -8,7 +8,7 @@ import com.campushub.modules.order.repository.OrderRepository;
 import java.math.BigDecimal;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import com.campushub.IsolatedPostgres;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,18 +16,16 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 import static org.junit.jupiter.api.Assertions.*;
 
-@EnabledIfEnvironmentVariable(named = "CH_TEST_PG_PASSWORD", matches = ".+")
 @ActiveProfiles("test")
 @SpringBootTest(properties = {
-    "spring.datasource.url=jdbc:postgresql://127.0.0.1:55437/srs31_it",
     "spring.datasource.driver-class-name=org.postgresql.Driver",
-    "spring.datasource.username=postgres", "spring.datasource.password=${CH_TEST_PG_PASSWORD}",
     "spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect",
+    "spring.flyway.baseline-on-migrate=false", "spring.flyway.clean-disabled=true",
     "spring.flyway.enabled=true", "app.finance.requesters=maker", "app.finance.approvers=reviewer,maker",
     "app.finance.reconcilers=reviewer,maker", "app.finance.destination=TEST ORGANIZATION"
 })
 @Transactional
-class TreasuryPostgresTest {
+class TreasuryPostgresIT extends IsolatedPostgres {
     @Autowired TreasuryService treasury;
     @Autowired JdbcTemplate jdbc;
     @Autowired WalletService wallets;

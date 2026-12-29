@@ -8,6 +8,7 @@ import com.campushub.modules.locker.entity.CompartmentStatus;
 import com.campushub.modules.locker.entity.Locker;
 import com.campushub.modules.locker.entity.LockerStatus;
 import com.campushub.modules.locker.repository.CompartmentRepository;
+import com.campushub.modules.locker.repository.CompartmentRepository.LockerCounts;
 import com.campushub.modules.locker.repository.LockerRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -17,6 +18,8 @@ import org.springframework.cache.annotation.Cacheable;
 import org.springframework.cache.annotation.CacheEvict;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -44,7 +47,17 @@ public class LockerService {
         return res;
     }
 
+    private Map<Long, LockerCounts> countsFor(List<Locker> lockers) {
+        if (lockers.isEmpty()) return Map.of();
+        return compartmentRepository.countsByLockerIds(lockers.stream().map(Locker::getId).toList())
+                .stream().collect(Collectors.toMap(LockerCounts::getLockerId, Function.identity()));
+    }
+
     private LockerResponse mapLocker(Locker locker) {
+        return mapLocker(locker, countsFor(List.of(locker)).get(locker.getId()));
+    }
+
+    private LockerResponse mapLocker(Locker locker, LockerCounts counts) {
         LockerResponse res = new LockerResponse();
         res.setId(locker.getId());
         res.setCode(locker.getCode());
@@ -56,9 +69,9 @@ public class LockerService {
         res.setCreatedAt(locker.getCreatedAt());
         res.setUpdatedAt(locker.getUpdatedAt());
 
-        res.setTotalCompartments(compartmentRepository.countByLockerId(locker.getId()));
-        res.setAvailableCompartments(compartmentRepository.countByLockerIdAndStatus(locker.getId(), CompartmentStatus.AVAILABLE));
-        res.setOccupiedCompartments(compartmentRepository.countByLockerIdAndStatus(locker.getId(), CompartmentStatus.OCCUPIED));
+        res.setTotalCompartments(counts == null ? 0L : counts.getTotal());
+        res.setAvailableCompartments(counts == null ? 0L : counts.getAvailable());
+        res.setOccupiedCompartments(counts == null ? 0L : counts.getOccupied());
         res.setMqttOnline(locker.isMqttOnline());
         res.setLastSeenAt(locker.getLastSeenAt());
         res.setFirmwareVersion(locker.getFirmwareVersion());
@@ -69,16 +82,17 @@ public class LockerService {
     @Transactional(readOnly = true)
     @Cacheable(value = "lockers", key = "'active_all'")
     public List<LockerResponse> getActiveLockers() {
-        return lockerRepository.findByStatus(LockerStatus.ACTIVE).stream()
-                .map(this::mapLocker)
-                .collect(Collectors.toList());
+        List<Locker> lockers = lockerRepository.findByStatus(LockerStatus.ACTIVE);
+        var counts = countsFor(lockers);
+        return lockers.stream().map(l -> mapLocker(l, counts.get(l.getId()))).toList();
     }
 
     @Transactional(readOnly = true)
     public Page<LockerResponse> getLockers(LockerStatus status, String search, Pageable pageable) {
         String searchPattern = (search == null || search.trim().isEmpty()) ? null : "%" + search.trim().toLowerCase() + "%";
-        return lockerRepository.findAllWithFilters(status, searchPattern, pageable)
-                .map(this::mapLocker);
+        Page<Locker> lockers = lockerRepository.findAllWithFilters(status, searchPattern, pageable);
+        var counts = countsFor(lockers.getContent());
+        return lockers.map(l -> mapLocker(l, counts.get(l.getId())));
     }
 
     @Transactional(readOnly = true)

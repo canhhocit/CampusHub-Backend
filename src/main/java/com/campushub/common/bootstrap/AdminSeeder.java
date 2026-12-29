@@ -38,6 +38,11 @@ public class AdminSeeder implements CommandLineRunner {
             return;
         }
 
+        if (adminPassword.strip().length() < 12 || "StrongAdminP@ssw0rd!".equals(adminPassword.strip())) {
+            logger.warn("Admin bootstrap skipped. Use a unique password of at least 12 characters.");
+            return;
+        }
+
         if (!userRepository.existsByEmail(adminEmail)) {
             User admin = new User();
             admin.setUsername("admin"); // Can be configured further if needed

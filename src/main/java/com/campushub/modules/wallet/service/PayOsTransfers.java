@@ -34,16 +34,26 @@ public class PayOsTransfers {
     private final TransactionTemplate transaction;
     private final PayoutsService api;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public PayOsTransfers(PayoutRequestRepository requests, PayoutAdminService admin,
                           TransactionTemplate transaction,
                           @Value("${PAYOS_PAYOUT_CLIENT_ID}") String client,
                           @Value("${PAYOS_PAYOUT_API_KEY}") String key,
                           @Value("${PAYOS_PAYOUT_CHECKSUM_KEY}") String checksum,
                           @Value("${app.payos.simulation-enabled:true}") boolean simulation) {
+        this(requests, admin, transaction, createApi(client, key, checksum, simulation));
+    }
+
+    private static PayoutsService createApi(String client, String key, String checksum, boolean simulation) {
         if (simulation || client.isBlank() || key.isBlank() || checksum.isBlank()) {
             throw new IllegalStateException("Disable simulation and configure payout credentials before enabling transfers");
         }
-        this.api = new PayOS(client.trim(), key.trim(), checksum.trim()).payouts();
+        return new PayOS(client.trim(), key.trim(), checksum.trim()).payouts();
+    }
+
+    public PayOsTransfers(PayoutRequestRepository requests, PayoutAdminService admin,
+                          TransactionTemplate transaction, PayoutsService api) {
+        this.api = api;
         this.requests = requests;
         this.admin = admin;
         this.transaction = transaction;

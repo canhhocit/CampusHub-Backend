@@ -35,4 +35,7 @@ public interface IdentityVerificationAttemptRepository extends JpaRepository<Ide
     );
 
     Optional<IdentityVerificationAttempt> findFirstByUserIdOrderByCreatedAtDesc(Long userId);
+
+    Optional<IdentityVerificationAttempt> findFirstByUserIdAndIdCardFrontUrlOrderByCompletedAtDesc(
+            Long userId, String idCardFrontUrl);
 }

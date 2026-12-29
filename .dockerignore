@@ -5,3 +5,18 @@ target/
 .idea/
 .vscode/
 *.log
+
+# Local credentials and generated files
+.env.*
+.agents/
+.codex/
+uploads/
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+/keys/
+*.hprof
+/logs/

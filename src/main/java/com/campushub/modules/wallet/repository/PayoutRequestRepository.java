@@ -14,6 +14,8 @@ import java.util.Optional;
 
 public interface PayoutRequestRepository extends JpaRepository<PayoutRequest, Long> {
 
+    Optional<PayoutRequest> findByUserIdAndRequestId(Long userId, java.util.UUID requestId);
+
     Page<PayoutRequest> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
 
     Page<PayoutRequest> findByStatusOrderByCreatedAtAsc(PayoutStatus status, Pageable pageable);

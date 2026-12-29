@@ -441,6 +441,7 @@ class IdentityVerificationServiceTest {
         @Test
         @DisplayName("14. Không được đánh dấu user verified khi chưa qua admin review")
         void testFaceSuccessTransitionsToPendingReviewWithoutMarkingUserVerified() {
+            when(uploadService.uploadIdentityImage(any())).thenReturn("https://example.test/card", "https://example.test/selfie");
             when(attemptRepository.findByAttemptId("att-456")).thenReturn(Optional.of(attempt));
 
             FaceVerificationResponseDto faceDto = new FaceVerificationResponseDto(
@@ -463,6 +464,19 @@ class IdentityVerificationServiceTest {
             assertEquals("012345678901", testUser.getCitizenId());
             verify(userRepository).save(testUser);
             verify(attemptRepository).save(attempt);
+        }
+
+        @Test
+        void missingSelfieDoesNotCreatePendingReview() {
+            when(attemptRepository.findByAttemptId("att-456")).thenReturn(Optional.of(attempt));
+            when(ocrClient.verifyFace(any(), any(), any(), any())).thenReturn(
+                    new FaceVerificationResponseDto(true, true, 0.88, 0.12, 0.363, null, null, 200.0));
+            when(uploadService.uploadIdentityImage(any())).thenReturn("https://example.test/card", " ");
+            var error = assertThrows(AppException.class,
+                    () -> service.verifyFaceAndComplete("testuser", "att-456", validCardFile, validSelfieFile));
+            assertEquals(ErrorCode.UPLOAD_FAILED, error.getErrorCode());
+            assertEquals(VerificationAttemptStatus.LIVENESS_PASSED, attempt.getStatus());
+            verify(userRepository, never()).save(any());
         }
 
         @Test

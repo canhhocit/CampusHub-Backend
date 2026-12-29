@@ -79,8 +79,10 @@ public class LockerTelemetryService {
         if (lockerId == null || req == null || req.getEventId() == null || req.getEventId().isBlank()) {
             return "INVALID";
         }
-        if (lockerOfflineEventRepository.existsByEventId(req.getEventId())) {
-            return "DUPLICATE_IGNORED";
+        String eventId = req.getEventId().trim();
+        LockerOfflineEvent existing = lockerOfflineEventRepository.findByEventId(eventId).orElse(null);
+        if (existing != null) {
+            return lockerId.equals(existing.getLocker().getId()) ? "DUPLICATE_IGNORED" : "INVALID";
         }
 
         Locker locker = lockerRepository.findById(lockerId).orElse(null);
@@ -98,7 +100,7 @@ public class LockerTelemetryService {
         String eventType = req.getEventType() != null ? req.getEventType().trim().toUpperCase(Locale.ROOT) : "UNKNOWN";
         LockerOfflineEvent entity = new LockerOfflineEvent();
         entity.setLocker(locker);
-        entity.setEventId(req.getEventId().trim());
+        entity.setEventId(eventId);
         entity.setEventType(eventType);
         entity.setCompartmentCode(req.getCompartmentCode());
         entity.setActionType(req.getActionType());
@@ -137,11 +139,22 @@ public class LockerTelemetryService {
                     "Hardware tamper/security event: " + eventType + " at " + req.getCompartmentCode()
             );
         } else if ("OFFLINE_ACTION_SYNC".equals(eventType)) {
+            // An offline OTP event has no verified order reference. Route it to
+            // the existing operator workflow without changing payment or order state.
+            LockerIncident review = new LockerIncident();
+            review.setLocker(locker);
+            review.setCompartment(compartment);
+            review.setType(LockerIncidentType.OTHER);
+            review.setSeverity(LockerIncidentSeverity.MEDIUM);
+            review.setStatus(LockerIncidentStatus.OPEN);
+            review.setNote("Cần đối soát giao nhận ngoại tuyến. Thao tác " + req.getActionType()
+                    + ", ngăn " + req.getCompartmentCode() + ", eventId=" + eventId);
+            lockerIncidentRepository.save(review);
             auditService.log(
-                    AuditAction.ORDER_PICKUP,
+                    AuditAction.LOCKER_STATUS_CHANGE,
                     AuditEntityType.LOCKER,
                     lockerId,
-                    "Synced offline TOTP action " + req.getActionType() + " at " + req.getCompartmentCode()
+                    "Pending offline review " + eventId + " " + req.getActionType() + " at " + req.getCompartmentCode()
                             + " (weight=" + req.getWeightKg() + "kg)"
             );
         }

@@ -10,6 +10,10 @@ public class WithdrawalRequestDto {
     @DecimalMin(value = "10000.00", message = "Số tiền rút tối thiểu là 10,000 VNĐ")
     private BigDecimal amount;
 
+    private java.util.UUID requestId;
+    public java.util.UUID getRequestId() { return requestId; }
+    public void setRequestId(java.util.UUID requestId) { this.requestId = requestId; }
+
     private Long bankAccountId;
     private Long refundTransactionId;
 

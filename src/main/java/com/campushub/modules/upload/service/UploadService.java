@@ -12,9 +12,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
+import com.campushub.modules.identity.entity.IdentityMedia;
+import com.campushub.modules.identity.repository.IdentityMediaRepository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,6 +38,7 @@ public class UploadService {
             "video/mp4", "video/webm", "video/quicktime", "video/x-matroska"
     );
 
+    private final Path uploadRoot = Paths.get(System.getProperty("user.dir"), "uploads");
     private final Cloudinary cloudinary;
     private final SystemSettingService systemSettingService;
 
@@ -47,7 +51,11 @@ public class UploadService {
     @Value("${app.cloudinary.api-key:}")
     private String apiKey;
 
-    public UploadService(Cloudinary cloudinary, SystemSettingService systemSettingService) {
+    private final IdentityMediaRepository identityMedia;
+
+    public UploadService(Cloudinary cloudinary, SystemSettingService systemSettingService,
+                         IdentityMediaRepository identityMedia) {
+        this.identityMedia = identityMedia;
         this.cloudinary = cloudinary;
         this.systemSettingService = systemSettingService;
     }
@@ -57,7 +65,7 @@ public class UploadService {
                 && apiKey != null && !apiKey.trim().isEmpty();
     }
 
-    public String uploadImage(MultipartFile file) {
+    private byte[] validatedImage(MultipartFile file) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new AppException(ErrorCode.FILE_EMPTY);
         }
@@ -70,12 +78,16 @@ public class UploadService {
             throw new AppException(ErrorCode.INVALID_FILE_TYPE);
         }
 
-        try {
-            byte[] bytes = file.getBytes();
-            if (!matchesImageHeader(bytes, contentType.toLowerCase(Locale.ROOT))) {
-                throw new AppException(ErrorCode.INVALID_FILE_TYPE);
-            }
+        byte[] bytes = file.getBytes();
+        if (!matchesImageHeader(bytes, contentType.toLowerCase(Locale.ROOT))) {
+            throw new AppException(ErrorCode.INVALID_FILE_TYPE);
+        }
+        return bytes;
+    }
 
+    public String uploadImage(MultipartFile file) {
+        try {
+            byte[] bytes = validatedImage(file);
             if (isCloudinaryConfigured()) {
                 Map<?, ?> uploadResult = cloudinary.uploader().upload(
                         bytes,
@@ -98,6 +110,19 @@ public class UploadService {
             }
         } catch (IOException e) {
             log.error("Failed to upload image: {}", e.getMessage(), e);
+            throw new AppException(ErrorCode.UPLOAD_FAILED);
+        }
+    }
+
+    // Keep both photos and the review state in the same database transaction.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public String uploadIdentityImage(MultipartFile file) {
+        try {
+            byte[] bytes = validatedImage(file);
+            IdentityMedia image = identityMedia.save(new IdentityMedia(
+                    file.getContentType().toLowerCase(Locale.ROOT), bytes));
+            return "/api/v1/admin/identity-media/" + image.getId();
+        } catch (IOException e) {
             throw new AppException(ErrorCode.UPLOAD_FAILED);
         }
     }
@@ -150,17 +175,16 @@ public class UploadService {
         }
     }
 
-    private String storeLocally(MultipartFile file, String subDir) throws IOException {
+    private Path localDirectory(String subDir) throws IOException {
         if (environment != null && environment.acceptsProfiles(Profiles.of("prod", "production"))) {
             log.error("Refusing local disk storage in production profile because Cloudinary is not configured.");
             throw new AppException(ErrorCode.UPLOAD_FAILED);
         }
-        String uploadBasePath = System.getProperty("user.dir") + File.separator + "uploads" + File.separator + subDir;
-        Path dirPath = Paths.get(uploadBasePath);
-        if (!Files.exists(dirPath)) {
-            Files.createDirectories(dirPath);
-        }
+        return Files.createDirectories(uploadRoot.resolve(subDir));
+    }
 
+    private String storeLocally(MultipartFile file, String subDir) throws IOException {
+        Path dirPath = localDirectory(subDir);
         String originalFilename = file.getOriginalFilename();
         String extension = "";
         if (originalFilename != null && originalFilename.contains(".")) {

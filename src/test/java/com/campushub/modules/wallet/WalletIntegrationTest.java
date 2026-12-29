@@ -42,6 +42,11 @@ import com.campushub.modules.wallet.repository.UserBankAccountRepository;
 import com.campushub.modules.wallet.repository.WalletRepository;
 import com.campushub.modules.wallet.repository.WalletTransactionRepository;
 import com.campushub.modules.wallet.service.PayoutAdminService;
+import com.campushub.modules.wallet.service.PayOsTransfers;
+import org.springframework.transaction.support.TransactionTemplate;
+import vn.payos.model.v1.payouts.*;
+import vn.payos.service.blocking.v1.payouts.PayoutsService;
+import static org.mockito.Mockito.*;
 import com.campushub.modules.wallet.service.WalletService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -295,6 +300,7 @@ public class WalletIntegrationTest {
         // 3. Request withdrawal: POST /api/v1/wallet/withdraw (100,000 VND)
         WithdrawalRequestDto withdrawReq = new WithdrawalRequestDto();
         withdrawReq.setAmount(new BigDecimal("100000.00"));
+        withdrawReq.setRequestId(java.util.UUID.randomUUID());
 
         mockMvc.perform(post("/api/v1/wallet/withdraw")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -302,6 +308,19 @@ public class WalletIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.amount").value(100000.0))
                 .andExpect(jsonPath("$.status").value("PENDING"));
+
+        mockMvc.perform(post("/api/v1/wallet/withdraw")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(withdrawReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").value(100000.0));
+
+        withdrawReq.setAmount(new BigDecimal("120000"));
+        mockMvc.perform(post("/api/v1/wallet/withdraw")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(withdrawReq)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("WITHDRAWAL_REQUEST_CONFLICT"));
 
         // Check wallet balances: balance should be 200,000, frozenBalance should be 100,000
         Wallet updatedWallet = walletRepository.findByUserId(seller.getId()).orElseThrow();
@@ -353,6 +372,58 @@ public class WalletIntegrationTest {
 
     @Autowired
     private PayoutAdminService payoutAdmin;
+
+    @Test
+    void timeoutThenUnknownBankResultNeverResubmitsAndOnlyMatchingResultSettles(
+            @Autowired TransactionTemplate transactions) {
+        var api = mock(PayoutsService.class);
+        PayOsTransfers worker = new PayOsTransfers(payoutRequestRepository, payoutAdmin, transactions, api);
+        Wallet wallet = walletService.getOrCreateWallet(seller.getId());
+        wallet.setBalance(new BigDecimal("100000"));
+        wallet.setFrozenBalance(new BigDecimal("50000"));
+        walletRepository.save(wallet);
+        PayoutRequest p = new PayoutRequest();
+        p.setUser(seller);
+        p.setAmount(new BigDecimal("50000"));
+        p.setBankCode("MB");
+        p.setAccountNumber("012345678");
+        p.setAccountName("WALLET SELLER");
+        Long id = payoutRequestRepository.save(p).getId();
+        String ref = payoutAdmin.queue(id, "wallet_admin", null).getReferenceCode();
+        when(api.create(any(PayoutRequests.class), eq(ref))).thenThrow(new RuntimeException("timeout"));
+        worker.reconcile();
+        var claimed = payoutRequestRepository.findById(id).orElseThrow();
+        assertNotNull(claimed.getPayosCheckedAt());
+        assertEquals(PayoutStatus.PROCESSING, claimed.getStatus());
+        worker.reconcile();
+        verify(api, never()).list(any(GetPayoutListParams.class));
+
+        var transfer = PayoutTransaction.builder().id("qa-tx").referenceId(ref)
+                .description("QA").amount(50000L).toAccountNumber("012345678")
+                .toBin("970422").state(PayoutTransactionState.SUCCEEDED).build();
+        var result = Payout.builder().id("qa-result").referenceId(ref).transactions(java.util.List.of(transfer))
+                .approvalState(PayoutApprovalState.COMPLETED).createdAt("2026-01-01T00:00:00Z").build();
+        vn.payos.core.Page<Payout> page = mock(vn.payos.core.Page.class);
+        when(api.list(any(GetPayoutListParams.class))).thenReturn(page);
+        when(page.getItems()).thenReturn(java.util.List.of()).thenReturn(java.util.List.of(result));
+        when(api.get("qa-result")).thenReturn(result);
+        for (int lookup = 0; lookup < 2; lookup++) {
+            var pending = payoutRequestRepository.findById(id).orElseThrow();
+            assertEquals(PayoutStatus.PROCESSING, pending.getStatus());
+            assertEquals(0, new BigDecimal("50000").compareTo(
+                    walletRepository.findByUserId(seller.getId()).orElseThrow().getFrozenBalance()));
+            pending.setPayosCheckedAt(java.time.LocalDateTime.now().minusMinutes(1));
+            payoutRequestRepository.save(pending);
+            worker.reconcile();
+        }
+        worker.reconcile();
+        verify(api, times(1)).create(any(PayoutRequests.class), eq(ref));
+        verify(api, times(2)).list(any(GetPayoutListParams.class));
+        assertEquals(PayoutStatus.COMPLETED, payoutRequestRepository.findById(id).orElseThrow().getStatus());
+        var settled = walletRepository.findByUserId(seller.getId()).orElseThrow();
+        assertEquals(0, settled.getFrozenBalance().signum());
+        assertEquals(0, new BigDecimal("100000").compareTo(settled.getBalance()));
+    }
 
     @Test
     void processingLocksFundsUntilMatchingSettlementAndIgnoresDuplicates() {
@@ -757,7 +828,10 @@ public class WalletIntegrationTest {
         assertThrows(AppException.class, () -> disputeService.decide(id, first, reviewer.getUsername()));
         disputeService.propose(id, r, "wallet_admin");
         var second = new DisputeService.Decision(2, true, "");
-        disputeService.decide(id, second, reviewer.getUsername());
+        var resolved = disputeService.decide(id, second, reviewer.getUsername());
+        assertEquals(lost ? "Bồi thường từ cọc 200.000 đ · Hoàn cọc 0 đ"
+                          : "Bồi thường từ cọc 35.000 đ · Hoàn cọc 165.000 đ",
+                resolved.getStatusDescription());
         assertThrows(AppException.class, () -> disputeService.decide(id, second, reviewer.getUsername()));
         assertBalance(seller, Integer.toString(90000 + damage));
         assertBalance(buyer, Integer.toString(200000 - damage));

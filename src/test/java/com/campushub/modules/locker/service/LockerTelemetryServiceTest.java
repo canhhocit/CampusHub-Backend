@@ -70,7 +70,11 @@ class LockerTelemetryServiceTest {
 
         when(lockerRepository.findById(1L)).thenReturn(Optional.of(locker));
         when(compartmentRepository.findByLockerIdAndCode(1L, "A1")).thenReturn(Optional.of(comp));
-        when(lockerOfflineEventRepository.existsByEventId("evt-tamper-001")).thenReturn(false, true);
+        locker.setId(1L);
+        LockerOfflineEvent existing = new LockerOfflineEvent();
+        existing.setLocker(locker);
+        when(lockerOfflineEventRepository.findByEventId("evt-tamper-001"))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(existing));
         when(lockerOfflineEventRepository.save(any(LockerOfflineEvent.class))).thenAnswer(inv -> inv.getArgument(0));
         when(lockerIncidentRepository.save(any(LockerIncident.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -80,6 +84,28 @@ class LockerTelemetryServiceTest {
         assertEquals("PROCESSED", first);
         assertEquals("DUPLICATE_IGNORED", second);
         verify(lockerIncidentRepository, times(1)).save(any(LockerIncident.class));
+    }
+
+    @Test
+    void offlineActionCreatesOneReviewForRepeatedReceipts() {
+        Locker locker = new Locker();
+        locker.setId(1L);
+        LockerOfflineEvent existing = new LockerOfflineEvent();
+        existing.setLocker(locker);
+        when(lockerRepository.findById(1L)).thenReturn(Optional.of(locker));
+        when(lockerOfflineEventRepository.findByEventId("evt-1"))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(existing));
+        LockerEventSyncRequest req = new LockerEventSyncRequest();
+        req.setEventId(" evt-1 ");
+        req.setEventType("OFFLINE_ACTION_SYNC");
+        req.setActionType("RETURN_DEPOSIT");
+        assertEquals("PROCESSED", telemetryService.handleEvent(1L, req));
+        assertEquals("DUPLICATE_IGNORED", telemetryService.handleEvent(1L, req));
+        assertEquals("INVALID", telemetryService.handleEvent(2L, req));
+        verify(lockerIncidentRepository).save(argThat(review ->
+                review.getStatus() == LockerIncidentStatus.OPEN && review.getLocker() == locker
+                && review.getNote().contains("RETURN_DEPOSIT") && review.getNote().endsWith("eventId=evt-1")));
+        verifyNoMoreInteractions(lockerIncidentRepository);
     }
 
     @Test

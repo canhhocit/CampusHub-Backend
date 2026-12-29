@@ -102,10 +102,10 @@ public class IdentityVerificationService {
         try {
             ocrResult = ocrClient.extractCard(cardBytes, cardFile.getOriginalFilename(), CardSide.FRONT, true);
         } catch (OcrConnectionException | OcrTimeoutException e) {
-            log.error("OCR Service unavailable during startAttempt: {}", e.getMessage());
+            log.error("OCR Service unavailable during startAttempt: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_SERVICE_UNAVAILABLE);
         } catch (Exception e) {
-            log.error("OCR Service call failed: {}", e.getMessage());
+            log.error("OCR Service call failed: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_OCR_FAILED);
         }
 
@@ -156,10 +156,10 @@ public class IdentityVerificationService {
         try {
             livenessSession = ocrClient.createLivenessSession();
         } catch (OcrConnectionException | OcrTimeoutException e) {
-            log.error("OCR Service unavailable during createLivenessSession: {}", e.getMessage());
+            log.error("OCR Service unavailable during createLivenessSession: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_SERVICE_UNAVAILABLE);
         } catch (Exception e) {
-            log.error("Failed to create liveness session: {}", e.getMessage());
+            log.error("Failed to create liveness session: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_SERVICE_UNAVAILABLE);
         }
 
@@ -241,10 +241,10 @@ public class IdentityVerificationService {
         try {
             stepResponse = ocrClient.verifyLivenessStep(attempt.getLivenessSessionId(), frameBytesList);
         } catch (OcrConnectionException | OcrTimeoutException e) {
-            log.error("OCR Service timeout/unavailable during liveness step: {}", e.getMessage());
+            log.error("OCR Service timeout/unavailable during liveness step: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_SERVICE_UNAVAILABLE);
         } catch (Exception e) {
-            log.error("Liveness step call failed: {}", e.getMessage());
+            log.error("Liveness step call failed: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_LIVENESS_FAILED);
         }
 
@@ -349,10 +349,10 @@ public class IdentityVerificationService {
                     selfieBytes, selfieFile.getOriginalFilename()
             );
         } catch (OcrConnectionException | OcrTimeoutException e) {
-            log.error("OCR Service timeout/unavailable during verifyFace: {}", e.getMessage());
+            log.error("OCR Service timeout/unavailable during verifyFace: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_SERVICE_UNAVAILABLE);
         } catch (Exception e) {
-            log.error("Face verification call failed: {}", e.getMessage());
+            log.error("Face verification call failed: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.IDENTITY_FACE_MISMATCH);
         }
 
@@ -372,31 +372,30 @@ public class IdentityVerificationService {
             throw new AppException(ErrorCode.IDENTITY_FACE_MISMATCH);
         }
 
-        // Automated pipeline succeeded -> transition to PENDING_REVIEW
+        // Both files must belong to this submission before an admin can review it.
+        String frontUrl;
+        String selfieUrl;
+        try {
+            frontUrl = uploadService.uploadIdentityImage(cardFile);
+            selfieUrl = uploadService.uploadIdentityImage(selfieFile);
+        } catch (AppException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.warn("Identity media storage failed ({})", e.getClass().getSimpleName());
+            throw new AppException(ErrorCode.UPLOAD_FAILED);
+        }
+        if (frontUrl == null || frontUrl.isBlank() || selfieUrl == null || selfieUrl.isBlank()) {
+            throw new AppException(ErrorCode.UPLOAD_FAILED);
+        }
+        attempt.setIdCardFrontUrl(frontUrl);
+        attempt.setSelfieUrl(selfieUrl);
         attempt.setStatus(VerificationAttemptStatus.PENDING_REVIEW);
         attempt.setCompletedAt(LocalDateTime.now());
-
-        // Upload card and selfie for administrative review
-        try {
-            String frontUrl = uploadService.uploadImage(cardFile);
-            attempt.setIdCardFrontUrl(frontUrl);
-        } catch (Exception e) {
-            log.warn("Could not upload card front to media store: {}", e.getMessage());
-        }
-
-        try {
-            String selfieUrl = uploadService.uploadImage(selfieFile);
-            attempt.setSelfieUrl(selfieUrl);
-        } catch (Exception e) {
-            log.warn("Could not upload selfie to media store: {}", e.getMessage());
-        }
 
         // Update user state for review (NOT automatically verified)
         User user = attempt.getUser();
         user.setCitizenId(attempt.getCitizenId());
-        if (attempt.getIdCardFrontUrl() != null) {
-            user.setIdCardFrontUrl(attempt.getIdCardFrontUrl());
-        }
+        user.setIdCardFrontUrl(frontUrl);
         user.setIdentityVerified(false);
         user.setIdentityVerifiedAt(null);
         user.setIdentityReviewedAt(null); // Pending human review
@@ -480,7 +479,7 @@ public class IdentityVerificationService {
             }
             return bytes;
         } catch (IOException e) {
-            log.error("Failed to read image bytes: {}", e.getMessage());
+            log.error("Failed to read image bytes: {}", e.getClass().getSimpleName());
             throw new AppException(ErrorCode.INVALID_FILE_TYPE);
         }
     }

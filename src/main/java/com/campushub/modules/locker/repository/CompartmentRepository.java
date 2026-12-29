@@ -9,6 +9,21 @@ import java.util.Optional;
 
 public interface CompartmentRepository extends JpaRepository<Compartment, Long> {
 
+    interface LockerCounts {
+        Long getLockerId();
+        long getTotal();
+        long getAvailable();
+        long getOccupied();
+    }
+
+    @org.springframework.data.jpa.repository.Query("""
+            select c.locker.id as lockerId, count(c) as total,
+              sum(case when c.status = com.campushub.modules.locker.entity.CompartmentStatus.AVAILABLE then 1 else 0 end) as available,
+              sum(case when c.status = com.campushub.modules.locker.entity.CompartmentStatus.OCCUPIED then 1 else 0 end) as occupied
+            from Compartment c where c.locker.id in :ids group by c.locker.id
+            """)
+    List<LockerCounts> countsByLockerIds(@org.springframework.data.repository.query.Param("ids") List<Long> ids);
+
     boolean existsByLockerIdAndCode(Long lockerId, String code);
 
     List<Compartment> findByLockerIdOrderByCodeAsc(Long lockerId);

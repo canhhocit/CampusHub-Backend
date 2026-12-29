@@ -33,3 +33,17 @@ build/
 .vscode/
 .env
 uploads/
+
+# Local credentials and generated files
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+/keys/
+*.log
+*.hprof
+/logs/

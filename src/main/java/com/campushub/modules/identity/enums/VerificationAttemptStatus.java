@@ -6,11 +6,12 @@ public enum VerificationAttemptStatus {
     LIVENESS_PASSED,
     FACE_VERIFICATION_PASSED,
     PENDING_REVIEW,
+    APPROVED,
     REJECTED,
     EXPIRED;
 
     public boolean isTerminal() {
-        return this == PENDING_REVIEW || this == REJECTED || this == EXPIRED;
+        return this == PENDING_REVIEW || this == APPROVED || this == REJECTED || this == EXPIRED;
     }
 
     public boolean canPerformLiveness() {

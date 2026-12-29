@@ -8,6 +8,8 @@ import com.campushub.modules.admin.dto.UserManagementResponse;
 import com.campushub.modules.audit.entity.AuditAction;
 import com.campushub.modules.audit.entity.AuditEntityType;
 import com.campushub.modules.audit.service.AuditService;
+import com.campushub.modules.identity.enums.VerificationAttemptStatus;
+import com.campushub.modules.identity.repository.IdentityVerificationAttemptRepository;
 import com.campushub.modules.locker.entity.CompartmentStatus;
 import com.campushub.modules.locker.entity.LockerStatus;
 import com.campushub.modules.locker.repository.CompartmentRepository;
@@ -34,6 +36,7 @@ public class AdminService {
     private final LockerRepository lockerRepository;
     private final CompartmentRepository compartmentRepository;
     private final AuditService auditService;
+    private final IdentityVerificationAttemptRepository identityAttempts;
     private final com.campushub.common.security.TokenBlacklistService tokenBlacklistService;
 
     public AdminService(
@@ -43,6 +46,7 @@ public class AdminService {
             LockerRepository lockerRepository,
             CompartmentRepository compartmentRepository,
             AuditService auditService,
+            IdentityVerificationAttemptRepository identityAttempts,
             com.campushub.common.security.TokenBlacklistService tokenBlacklistService) {
         this.userRepository = userRepository;
         this.productRepository = productRepository;
@@ -50,6 +54,7 @@ public class AdminService {
         this.lockerRepository = lockerRepository;
         this.compartmentRepository = compartmentRepository;
         this.auditService = auditService;
+        this.identityAttempts = identityAttempts;
         this.tokenBlacklistService = tokenBlacklistService;
     }
 
@@ -218,6 +223,10 @@ public class AdminService {
         user.setIdentityVerified(approved);
         user.setIdentityVerifiedAt(approved ? LocalDateTime.now() : null);
         user.setIdentityReviewedAt(LocalDateTime.now());
+        identityAttempts.findFirstByUserIdAndIdCardFrontUrlOrderByCompletedAtDesc(userId, user.getIdCardFrontUrl())
+                .filter(attempt -> user.getCitizenId().equals(attempt.getCitizenId()))
+                .ifPresent(attempt -> attempt.setStatus(approved
+                        ? VerificationAttemptStatus.APPROVED : VerificationAttemptStatus.REJECTED));
         userRepository.save(user);
         auditService.log(AuditAction.USER_IDENTITY_REVIEW, AuditEntityType.USER, userId,
                 approved ? "Identity approved after manual review" : "Identity verification rejected/revoked");

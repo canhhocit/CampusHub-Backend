@@ -72,6 +72,8 @@ public class IdentityIntegrationTest {
     @MockitoBean
     private OcrServiceClient ocrClient;
 
+
+
     private User testUser;
     private String userToken;
     private byte[] validJpegBytes;
@@ -118,8 +120,37 @@ public class IdentityIntegrationTest {
     }
 
     @Test
-    @DisplayName("Toàn bộ luồng eKYC hoàn chỉnh (Start -> Liveness -> Face Match -> PENDING_REVIEW)")
-    void testFullEkycWorkflowEndToEnd() throws Exception {
+    void expiredSessionCannotReadPrivateMedia(@org.springframework.beans.factory.annotation.Value("${app.jwt.secret}") String secret) throws Exception {
+        JwtProvider expired = new JwtProvider();
+        org.springframework.test.util.ReflectionTestUtils.setField(expired, "jwtSecret", secret);
+        org.springframework.test.util.ReflectionTestUtils.setField(expired, "jwtAccessExpirationMs", -60000L);
+        String token = expired.generateAccessTokenFromUsernameAndIdAndRole(
+                testUser.getUsername(), testUser.getId(), "ROLE_USER");
+        mockMvc.perform(get("/api/v1/admin/identity-media/" + UUID.randomUUID())
+                .header("Authorization", "Bearer " + token)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void publicImageSubmissionIsRetired() throws Exception {
+        mockMvc.perform(post("/api/v1/users/verify-identity")
+                        .header("Authorization", "Bearer " + userToken)
+                        .contentType("application/json")
+                        .content("{\"idCardFrontUrl\":\"https://example.test/card.png\"}"))
+                .andExpect(status().isGone()).andExpect(jsonPath("$.error").value("IDENTITY_WORKFLOW_REQUIRED"));
+        assertNull(userRepository.findById(testUser.getId()).orElseThrow().getIdCardFrontUrl());
+    }
+
+    @Test
+    void localLegacyCardIsNotPublic() throws Exception {
+        mockMvc.perform(get("/uploads/images/kyc-123.jpeg")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/uploads/images/kyc-123.jpeg").header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void testFullEkycWorkflowEndToEnd(boolean approve) throws Exception {
+
         // 1. Mock OCR service calls
         OcrExtractionResponseDto ocrDto = new OcrExtractionResponseDto();
         ocrDto.setSuccess(true);
@@ -232,6 +263,47 @@ public class IdentityIntegrationTest {
         assertFalse(updatedUser.isIdentityApproved());
         assertFalse(Boolean.TRUE.equals(updatedUser.getIdentityVerified()));
         assertNull(updatedUser.getIdentityReviewedAt());
+
+        User reviewer = new User();
+        reviewer.setUsername("review_" + testUser.getId());
+        reviewer.setEmail(reviewer.getUsername() + "@example.test");
+        reviewer.setFullName("QA reviewer");
+        reviewer.setPasswordHash("unused");
+        reviewer.setRole(Role.ADMIN);
+        reviewer.setStatus(UserStatus.ACTIVE);
+        userRepository.saveAndFlush(reviewer);
+        String adminToken = jwtTokenProvider.generateAccessTokenFromUsernameAndIdAndRole(
+                reviewer.getUsername(), reviewer.getId(), "ROLE_ADMIN");
+        var submission = attemptRepository.findFirstByUserIdAndIdCardFrontUrlOrderByCompletedAtDesc(
+                testUser.getId(), updatedUser.getIdCardFrontUrl()).orElseThrow();
+        assertNotEquals(submission.getIdCardFrontUrl(), submission.getSelfieUrl());
+        for (String url : List.of(submission.getIdCardFrontUrl(), submission.getSelfieUrl())) {
+            assertTrue(url.startsWith("/api/v1/admin/identity-media/"));
+            mockMvc.perform(get(url)).andExpect(status().isUnauthorized());
+            mockMvc.perform(get(url).header("Authorization", "Bearer " + userToken))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(get(url).header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk()).andExpect(content().bytes(validJpegBytes))
+                    .andExpect(content().contentType("image/jpeg"))
+                    .andExpect(header().string("Cache-Control", "no-store"));
+        }
+        mockMvc.perform(get("/api/v1/admin/identity-media/" + UUID.randomUUID())
+                .header("Authorization", "Bearer " + adminToken)).andExpect(status().isNotFound());
+        String expected = approve ? "APPROVED" : "REJECTED";
+        mockMvc.perform(patch("/api/v1/admin/users/{id}/identity", testUser.getId())
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(Map.of("approved", approve))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.identityReviewStatus").value(expected));
+        attemptRepository.flush();
+        mockMvc.perform(get("/api/v1/identity/attempts/me").header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(expected));
+        mockMvc.perform(get("/api/v1/users/me").header("Authorization", "Bearer " + userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.identityVerified").value(approve))
+                .andExpect(jsonPath("$.identityReviewStatus").value(expected));
     }
 
     @Test

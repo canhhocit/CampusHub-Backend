@@ -323,6 +323,25 @@ public class OrderIntegrationTest {
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = OrderStatus.class,
+            mode = org.junit.jupiter.params.provider.EnumSource.Mode.EXCLUDE, names = "PENDING_SELLER")
+    @WithMockUser(username = "buyer_order_test", roles = "STUDENT")
+    void buyerCannotCancelOutsidePendingState(OrderStatus original) throws Exception {
+        Order order = new Order();
+        order.setOrderNumber("QA-CANCEL-" + original.ordinal());
+        order.setProduct(product);
+        order.setBuyer(buyer);
+        order.setSeller(seller);
+        order.setPriceSnapshot(product.getPrice());
+        order.setStatus(original);
+        order = orderRepository.saveAndFlush(order);
+        mockMvc.perform(post("/api/v1/orders/" + order.getId() + "/cancel").with(csrf()))
+                .andExpect(status().isBadRequest());
+        org.junit.jupiter.api.Assertions.assertEquals(original,
+                orderRepository.findById(order.getId()).orElseThrow().getStatus());
+    }
+
     @Test
     public void testCompleteDepositAndPickupFlow() throws Exception {
         // 1. Create order

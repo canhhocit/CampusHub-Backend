@@ -2,6 +2,8 @@ package com.campushub;
 
 import com.campushub.common.enums.Role;
 import com.campushub.common.enums.UserStatus;
+import com.campushub.modules.identity.entity.IdentityMedia;
+import com.campushub.modules.identity.repository.IdentityMediaRepository;
 import com.campushub.modules.user.entity.User;
 import com.campushub.modules.user.repository.UserRepository;
 import jakarta.persistence.EntityManager;
@@ -11,8 +13,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
@@ -29,27 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
         "spring.flyway.clean-disabled=true"
 })
 @Transactional
-class PostgreSqlMigrationIT {
-
-    @DynamicPropertySource
-    static void isolatedDatabase(DynamicPropertyRegistry properties) {
-        String url = System.getenv("CAMPUSHUB_TEST_DB_URL");
-        // Never fall back to DB_URL, developer data, or a remote production database.
-        if (url == null || !url.matches("jdbc:postgresql://(localhost|127\\.0\\.0\\.1):[0-9]+/campushub_test")) {
-            throw new IllegalStateException("CAMPUSHUB_TEST_DB_URL must point to a disposable local campushub_test database");
-        }
-        properties.add("spring.datasource.url", () -> url);
-        properties.add("spring.datasource.username", () -> requiredEnvironment("CAMPUSHUB_TEST_DB_USER"));
-        properties.add("spring.datasource.password", () -> requiredEnvironment("CAMPUSHUB_TEST_DB_PASSWORD"));
-    }
-
-    private static String requiredEnvironment(String name) {
-        String value = System.getenv(name);
-        if (value == null || value.isBlank()) {
-            throw new IllegalStateException(name + " must be provided for the disposable test database");
-        }
-        return value;
-    }
+class PostgreSqlMigrationIT extends IsolatedPostgres {
 
     @Autowired private Flyway flyway;
     @Autowired private JdbcTemplate jdbc;
@@ -61,8 +41,22 @@ class PostgreSqlMigrationIT {
         assertTrue(jdbc.queryForObject("select version()", String.class).startsWith("PostgreSQL"));
         flyway.validate();
         assertEquals(0, flyway.info().pending().length);
-        assertTrue(flyway.info().applied().length >= 23);
+        assertTrue(flyway.info().applied().length >= 33);
         assertEquals(0, jdbc.queryForObject("select count(*) from flyway_schema_history where not success", Integer.class));
+    }
+
+    @Test
+    void privateImagesRoundTripAndWithdrawalKeysAreUniquePerUser(@Autowired IdentityMediaRepository media) {
+        byte[] sample = {0, 1, 2, -1, 0, 127};
+        UUID id = media.saveAndFlush(new IdentityMedia("image/png", sample)).getId();
+        entityManager.clear();
+        IdentityMedia image = media.findById(id).orElseThrow();
+        assertEquals("image/png", image.getContentType());
+        assertArrayEquals(sample, image.getPayload());
+        assertEquals("UNIQUE (user_id, request_id)", jdbc.queryForObject("""
+                select pg_get_constraintdef(oid) from pg_constraint
+                where conname = 'uq_payout_user_request' and conrelid = 'payout_requests'::regclass
+                """, String.class));
     }
 
     @Test

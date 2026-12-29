@@ -35,11 +35,12 @@ public class UserController {
         return ResponseEntity.ok(userService.updateProfile(authentication.getName(), request));
     }
 
+    // External URLs cannot provide private, transaction-bound evidence.
     @PostMapping("/verify-identity")
-    @Operation(summary = "Verify identity with CCCD", description = "Submit citizen ID (CCCD) details and card images to verify identity")
-    public ResponseEntity<UserProfileResponse> verifyIdentity(
-            Authentication authentication,
-            @Valid @RequestBody com.campushub.modules.user.dto.VerifyIdentityRequest request) {
-        return ResponseEntity.ok(userService.verifyIdentity(authentication.getName(), request));
+    @Operation(deprecated = true, summary = "Use the identity verification workflow instead")
+    public ResponseEntity<?> retiredIdentitySubmission() {
+        return ResponseEntity.status(410).body(java.util.Map.of(
+                "error", "IDENTITY_WORKFLOW_REQUIRED",
+                "message", "Vui lòng xác minh danh tính qua quy trình chụp thẻ và khuôn mặt."));
     }
 }

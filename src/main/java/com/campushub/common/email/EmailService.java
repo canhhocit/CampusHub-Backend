@@ -27,7 +27,6 @@ public class EmailService {
 
     @Async
     public void sendEmail(String to, String subject, String text) {
-        log.info("[EMAIL DISPATCH] To: {} | Subject: '{}' | Body/Link: {}", to, subject, text);
         try {
             SimpleMailMessage message = new SimpleMailMessage();
             message.setTo(to);
@@ -40,9 +39,9 @@ public class EmailService {
             message.setFrom(formattedFrom);
 
             javaMailSender.send(message);
-            log.info("Email sent successfully to {}", to);
+            log.info("Email sent successfully");
         } catch (Exception e) {
-            log.error("Failed to send email to {}: {}", to, e.getMessage(), e);
+            log.error("Email delivery failed ({})", e.getClass().getSimpleName());
         }
     }
 }

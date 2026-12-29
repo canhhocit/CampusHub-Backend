@@ -69,6 +69,7 @@ public class SecurityConfig {
                     .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll()
                     .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/v1/categories", "/api/v1/products", "/api/v1/products/*", "/api/v1/products/*/related", "/api/v1/marketplace/media-settings", "/api/v1/lockers", "/api/v1/lockers/*", "/api/v1/users/*/reviews", "/api/v1/users/*/rating-summary", "/api/v1/products/*/reviews").permitAll()
                     .requestMatchers("/api/v1/kiosk/**").permitAll()
+                    .requestMatchers("/uploads/images/kyc-*").hasRole("ADMIN")
                     .requestMatchers("/uploads/**").permitAll()
                     .requestMatchers("/api/v1/payments/payos/webhook").permitAll()
                     .requestMatchers("/error").permitAll()

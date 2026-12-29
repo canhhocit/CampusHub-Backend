@@ -360,7 +360,7 @@ public class OcrServiceClient {
                 errorBuilder.append("OCR Engine not healthy; ");
             }
         } catch (Exception ex) {
-            log.warn("Failed checking OCR engine health: {}", ex.getMessage());
+            log.warn("Failed checking OCR engine health: {}", ex.getClass().getSimpleName());
             errorBuilder.append("OCR Engine unreachable: ").append(ex.getMessage()).append("; ");
         }
 
@@ -370,7 +370,7 @@ public class OcrServiceClient {
                 errorBuilder.append("Face models not ready; ");
             }
         } catch (Exception ex) {
-            log.warn("Failed checking Face models health: {}", ex.getMessage());
+            log.warn("Failed checking Face models health: {}", ex.getClass().getSimpleName());
             errorBuilder.append("Face models unreachable: ").append(ex.getMessage()).append("; ");
         }
 
@@ -380,7 +380,7 @@ public class OcrServiceClient {
                 errorBuilder.append("Liveness/PAD models not ready; ");
             }
         } catch (Exception ex) {
-            log.warn("Failed checking Liveness health: {}", ex.getMessage());
+            log.warn("Failed checking Liveness health: {}", ex.getClass().getSimpleName());
             errorBuilder.append("Liveness unreachable: ").append(ex.getMessage()).append("; ");
         }
 
@@ -419,7 +419,7 @@ public class OcrServiceClient {
                 log.error("OCR service request [{}] timed out after {} ms", endpointName, duration);
                 throw new OcrTimeoutException("OCR service request timed out during " + endpointName, ex);
             }
-            log.error("Failed to connect to OCR service [{}] after {} ms: {}", endpointName, duration, ex.getMessage());
+            log.error("Failed to connect to OCR service [{}] after {} ms: {}", endpointName, duration, ex.getClass().getSimpleName());
             throw new OcrConnectionException("Cannot connect to OCR service during " + endpointName, ex);
         } catch (HttpStatusCodeException ex) {
             long duration = System.currentTimeMillis() - startTime;
