@@ -14,7 +14,9 @@
 
 In this QA example, a completed sale credits 95,000 VND to the seller and records 5,000 VND in platform fees. The fee rate shown belongs to this test case.
 
-[QA report and workbook](https://github.com/canhhocit/CampusHub-Deployment/tree/main/srs/docs) · [Download web locker demo · WebM · 12 s](https://github.com/canhhocit/CampusHub-Frontend/raw/refs/heads/main/docs/media/locker.webm)
+[QA report and workbook](https://github.com/canhhocit/CampusHub-Deployment/tree/main/srs/docs)
+
+![Web simulator · Select B03, enter the sample PIN, deposit a parcel and close the door](https://raw.githubusercontent.com/canhhocit/CampusHub-Frontend/main/docs/media/locker.gif)
 
 ---
 
